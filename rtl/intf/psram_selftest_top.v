@@ -52,19 +52,9 @@ module psram_selftest_top (
     //------------------------------------------------------------------ init 失败自动重试（示波器调试 + 子卡热插拔自愈）
     // dbg_info[0]=1（ID 校验锁死）时每 200ms 复位 core 一轮 -> init 波形周期性重现，
     // 示波器单次触发即可抓到；子卡恢复后最多 200ms 自测自动跑起来（LED 直接出结果）。
+    // retry_fire 依赖自测 FSM 的 st/T_IDLE，逻辑块放在 FSM 声明之后（Vivado 要求先声明后使用）。
     reg  [24:0] retry_cnt;
     reg  [6:0]  rst_ext;
-    wire        retry_fire = (st == T_IDLE) && dbg_info[0] && (retry_cnt == 25'd19_999_999);
-    always @(posedge clk100 or negedge rst_n) begin
-        if (!rst_n) begin
-            retry_cnt <= 25'd0; rst_ext <= 7'd0;
-        end else begin
-            if (retry_fire)                       retry_cnt <= 25'd0;
-            else if (st == T_IDLE && dbg_info[0]) retry_cnt <= retry_cnt + 1'b1;
-            if (retry_fire)                       rst_ext <= 7'd100;   // 1µs 复位脉宽
-            else if (rst_ext != 7'd0)             rst_ext <= rst_ext - 1'b1;
-        end
-    end
     wire core_rst_n = rst_n && (rst_ext == 7'd0);
 
     psram_native_wrap #(
@@ -103,6 +93,19 @@ module psram_selftest_top (
         reg [7:0] t; begin t = s + {5'd0,b}; exw = {t,~t,t,~t}; end
     endfunction
     wire [7:0] sd = 8'hA0 + {5'd0, bi};
+
+    //------------------------------------------------------------------ init 失败自动重试（FSM 声明之后）
+    wire retry_fire = (st == T_IDLE) && dbg_info[0] && (retry_cnt == 25'd19_999_999);
+    always @(posedge clk100 or negedge rst_n) begin
+        if (!rst_n) begin
+            retry_cnt <= 25'd0; rst_ext <= 7'd0;
+        end else begin
+            if (retry_fire)                       retry_cnt <= 25'd0;
+            else if (st == T_IDLE && dbg_info[0]) retry_cnt <= retry_cnt + 1'b1;
+            if (retry_fire)                       rst_ext <= 7'd100;   // 1µs 复位脉宽
+            else if (rst_ext != 7'd0)             rst_ext <= rst_ext - 1'b1;
+        end
+    end
 
     always @(posedge clk100 or negedge rst_n) begin
         if (!rst_n) begin
