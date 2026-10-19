@@ -21,13 +21,13 @@ module tb_l2_proto;
 
     reg          wr_valid = 1'b0;
     reg [AW-1:0] wr_addr;
-    reg [7:0]    wr_len;
+    reg [5:0]    wr_len;
     reg [DW-1:0] wr_data;
     wire         wr_ready;
 
     reg          rd_req = 1'b0;
     reg [AW-1:0] rd_addr;
-    reg [7:0]    rd_len;
+    reg [5:0]    rd_len;
     wire         rd_accept;
     wire [DW-1:0] rd_data;
     wire         rd_valid;
@@ -112,7 +112,7 @@ module tb_l2_proto;
             @(negedge clk);
             wr_valid = 1'b1;
             wr_addr  = a;
-            wr_len   = len[7:0];
+            wr_len   = len[5:0];
             wr_data  = exp_word(a, 0, seed);
             for (b = 0; b < nbeats; b = b + 1) begin
                 while (wr_ready !== 1'b1) @(negedge clk);
@@ -131,7 +131,7 @@ module tb_l2_proto;
             @(negedge clk);
             rd_req  = 1'b1;
             rd_addr = a;
-            rd_len  = len[7:0];
+            rd_len  = len[5:0];
             while (rd_accept !== 1'b1) @(negedge clk);
             rd_req = 1'b0;
             rd_ready = 1'b1;

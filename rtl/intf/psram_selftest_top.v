@@ -150,7 +150,7 @@ module psram_selftest_top (
         if (rd_valid) last_rd_r <= rd_data;
     end
 
-    // init 调试探针：芯片实际返回的 ID（[0]=MFID [1]=KGD [2..3]=EID，[4..7]=PHY 补零）+ 重试计数
+    // init 调试探针：芯片实际返回的 ID（[0]=MFID [1]=KGD；[2..7] 未使用恒 0）+ 重试计数
     wire [63:0] dbg_idbuf = {u_native.u_core.idbuf[7], u_native.u_core.idbuf[6],
                              u_native.u_core.idbuf[5], u_native.u_core.idbuf[4],
                              u_native.u_core.idbuf[3], u_native.u_core.idbuf[2],

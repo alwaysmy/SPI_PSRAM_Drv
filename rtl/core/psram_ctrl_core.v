@@ -323,7 +323,7 @@ module psram_ctrl_core #(
                     done_latch <= 1'b0;
                     o_txn_cmd  <= CMD_RDID;
                     o_txn_addr <= 24'd0;
-                    o_txn_len  <= 16'd8;      // MFID + KGD + EID[47:0]
+                    o_txn_len  <= 16'd2;      // MFID + KGD（只校验 KGD；EID 不读，缩短 tCEM）
                     o_txn_req  <= 1'b1;
                     idcnt      <= 3'd0;
                     state      <= S_I9F;
@@ -341,7 +341,7 @@ module psram_ctrl_core #(
                     if (i_rbyte_valid) begin
                         idbuf[idcnt] <= i_rbyte;
                         idcnt        <= idcnt + 1'b1;
-                        if (idcnt == 3'd7)
+                        if (idcnt == 3'd1)        // 2 字节（MFID+KGD）收齐
                             state <= S_I9FCK;
                     end
                 end
@@ -360,9 +360,14 @@ module psram_ctrl_core #(
                             state       <= S_FAIL;
                         end else begin
                             id_retry   <= id_retry + 1'b1;
-                            o_txn_req  <= 1'b1;    // 重发 9F
+                            // APS1604M 要求 9F 只能"紧跟 Global Reset"使用一次；重试必须先
+                            // 重发 66→99（S_I66 起走 SPI 复位，prologue_done=1 时即为 66→99→9F）。
+                            // LY68/ESP 无此限制，多一轮复位无副作用。
+                            o_txn_cmd  <= CMD_RSTEN;
+                            o_txn_len  <= 16'd0;    // 复位是纯命令，避免沿用 9F 的读长度
+                            o_txn_req  <= 1'b1;
                             idcnt      <= 3'd0;
-                            state      <= S_I9F;
+                            state      <= S_I66;
                         end
                     end
                 end

@@ -20,13 +20,13 @@ module tb_l3_phy;
 
     reg          wr_valid = 1'b0;
     reg [AW-1:0] wr_addr;
-    reg [7:0]    wr_len;
+    reg [5:0]    wr_len;
     reg [DW-1:0] wr_data;
     wire         wr_ready;
 
     reg          rd_req = 1'b0;
     reg [AW-1:0] rd_addr;
-    reg [7:0]    rd_len;
+    reg [5:0]    rd_len;
     wire         rd_accept;
     wire [DW-1:0] rd_data;
     wire         rd_valid;
@@ -97,6 +97,24 @@ module tb_l3_phy;
             cmdn = cmdn + 1;
         end
 
+    //------------------------------------------------------------------ tCSP 检查（TB 级，不依赖模型）
+    // datasheet: CE# 建立到第一个 SCK 上升沿 >= 2.5ns（LY68/ESP/APS 交集）。
+    // 旧版 TB 无此项检查，engine 的 tCSP=0 违规无法被发现。
+    realtime csp_t_fall;
+    reg      csp_first;
+    integer  csp_errs = 0;
+    always @(negedge csn) begin
+        csp_t_fall = $realtime;
+        csp_first  = 1'b1;
+    end
+    always @(posedge sclk) if (!csn && csp_first) begin
+        csp_first = 1'b0;
+        if (($realtime - csp_t_fall) < 2.5) begin
+            csp_errs = csp_errs + 1;
+            $display("[%0t] TB ERROR: tCSP=%.1f ns < 2.5ns", $realtime, $realtime - csp_t_fall);
+        end
+    end
+
     //------------------------------------------------------------------ 期望值
     function [31:0] exp_word(input [22:0] a, input integer b, input [31:0] seed);
         integer g;
@@ -116,7 +134,7 @@ module tb_l3_phy;
             @(negedge clk);
             wr_valid = 1'b1;
             wr_addr  = a;
-            wr_len   = len[7:0];
+            wr_len   = len[5:0];
             wr_data  = exp_word(a, 0, seed);
             for (b = 0; b < nbeats; b = b + 1) begin
                 while (wr_ready !== 1'b1) @(negedge clk);
@@ -135,7 +153,7 @@ module tb_l3_phy;
             @(negedge clk);
             rd_req  = 1'b1;
             rd_addr = a;
-            rd_len  = len[7:0];
+            rd_len  = len[5:0];
             while (rd_accept !== 1'b1) @(negedge clk);
             rd_req = 1'b0;
             rd_ready = 1'b1;
@@ -182,6 +200,7 @@ module tb_l3_phy;
     //------------------------------------------------------------------ 主流程
     integer i;
     integer waitc;
+    integer errs_init;
     initial begin
         errors = 0;
         repeat (4) @(negedge clk);
@@ -197,6 +216,14 @@ module tb_l3_phy;
             $finish;
         end
         $display("[%0t] init done", $time);
+
+        // init 阶段协议错误必须为 0（旧版 errs_base 拖到 T5 之后，init/T1..T4 错误会被吸收）
+        errs_init = mdl_errs;
+        if (errs_init != 0) begin
+            errors = errors + 1;
+            $display("FAIL: model protocol_errs in init = %0d", errs_init);
+        end else
+            $display("PASS: model protocol_errs == 0 after init");
 
         // 双格式前导：66(SPI) 66(QPI) 99(QPI) 66(SPI) 99(SPI) 9F 35
         // 芯片视角（SPI 模式冷启动）：QPI 格式的 66/99 因命令不完整被正确忽略，
@@ -240,6 +267,13 @@ module tb_l3_phy;
         wr_burst(23'h005200, 1, 32'hD3);
         rd_burst(23'h005200, 1, 32'hD3);
         if (errors == 0) $display("PASS: T4 variable length (10/3/1 bytes)");
+
+        // T1..T4 数据阶段协议错误必须为 0（与 init 基线比较，不能拖到 T5 之后才建基线）
+        if (mdl_errs != errs_init) begin
+            errors = errors + 1;
+            $display("FAIL: model protocol_errs after T1..T4 = %0d (init base=%0d)", mdl_errs, errs_init);
+        end else
+            $display("PASS: model protocol_errs == 0 after T1..T4");
 
         //---------------- T5 事务中途复位 -> 自动重 init -> 恢复访问
         begin : mid_reset_test
@@ -296,6 +330,13 @@ module tb_l3_phy;
                 errors = errors + 1; $display("FAIL: T6 core did not recover from injected txn");
             end
         end
+
+        // TB 级 tCSP 检查结果（不依赖模型；旧版无此检查）
+        errors = errors + csp_errs;
+        if (csp_errs == 0)
+            $display("PASS: tCSP >= 2.5ns on all frames");
+        else
+            $display("FAIL: tCSP violations = %0d", csp_errs);
 
         // T5 中途复位带回 1 个预期 tCHD 伪影（异步复位时序），基线后允许 <=1 新增
         if (mdl_errs <= errs_base)

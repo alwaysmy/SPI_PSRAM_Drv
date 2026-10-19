@@ -4,7 +4,7 @@
 //
 // 时钟：全部逻辑在 xillyusb 输出的 bus_clk 单域（GT refclk 125MHz 派生，实测 420MB/s）。
 //       sclk = bus_clk/2（62.5MHz，84MHz 免训练档内）；tPU 参数按 125MHz 传（偏长无害）。
-// 自测：上电 init 后自动写 8×32B -> 读回比对（led0 心跳=PASS / led1=FAIL 常亮 / led2=USB3 链路）。
+// 自测：上电 init 后自动写 8×32B -> 读回比对（led0 心跳=PASS / led1=FAIL 或 USB 链路未起）。
 // USB3 数据通道（XillyUSB，PC 侧 Git Bash）：
 //   dd if=data.bin of=\\\\.\\xillyusb_00_write_32 bs=32k   # 从 PSRAM 偏移 0 开始写
 //   dd if=\\\\.\\xillyusb_00_read_32 of=out.bin bs=32k     # 从 PSRAM 偏移 0 开始读
@@ -31,8 +31,8 @@ module psram_top #(
     output wire        gtx_txp,       // H2
     output wire        gtx_txn,
 
-    // ---- LED（K18/J5/H17）----
-    output wire [2:0]  led
+    // ---- LED（载板只有 2 个：U10=PL_LED / K18=PL_LED1）----
+    output wire [1:0]  led
 );
 
     //------------------------------------------------------------------ USB/桥共享信号（先于分支声明）
@@ -267,9 +267,9 @@ module psram_top #(
     //------------------------------------------------------------------ LED
     reg [24:0] blink;
     always @(posedge bus_clk) blink <= blink + 1'b1;
-    assign led[0] = (tst == T_DONE) ? blink[24] : 1'b0;      // PASS 心跳
-    assign led[1] = (tst == T_FAIL) || (dbg_info != 8'd0);   // FAIL 常亮
-    assign led[2] = usb_link;                                 // USB3 链路状态
+    assign led[0] = (tst == T_DONE) ? blink[24] : 1'b0;              // PASS 心跳
+    assign led[1] = (tst == T_FAIL) || (dbg_info != 8'd0) ||
+                    ((tst == T_DONE) && !usb_link);                  // FAIL 常亮 / USB 链路未起
 
     //------------------------------------------------------------------ ILA（上板调试）
 `ifndef SIM_NO_USB

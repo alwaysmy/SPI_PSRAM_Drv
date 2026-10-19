@@ -51,6 +51,7 @@ module qspi_engine_ef #(
     input   wire            cmd_all4,               // [P7] 1=命令阶段 8 拍 4 线同发（0x66/0x99 两半
                                                     //      字节相同，SPI/QPI 解码等价；芯片模式未知时
                                                     //      复位用——按复位键后芯片可能仍在 QPI）
+    input   wire  [1:0]     sck_div,                // [P9] 半周期分频：0=clk/2, 1=clk/4（init 慢速）
 
     output  reg             sck,
     output  reg             ce_n,
@@ -83,20 +84,28 @@ module qspi_engine_ef #(
     // [P8] tCSP：CE# 下降沿到第一个 SCK 上升沿 >= 2.5ns。原实现 ce_n 与首个 sck 上升沿
     //      同拍翻转（tCSP≈0，datasheet 违规，从机可能丢首个时钟/命令首 bit）；
     //      BUSY 首拍先只拉低 CE#、SCK 保持低一个 clk，再从下一拍开始翻转。
+    // [P9] sck_div：半周期分频。0=clk/2（正常速度）；1=clk/4（init 慢速，用于
+    //      APS1604M 的 9F 33MHz 上限 + 3us tCEM 扩展档）。counter/采样与 sck 翻转
+    //      绑定到同一 div_hit 拍，保证每个 sck 周期只计/采一次。
     reg sck_lead;
+    reg [1:0] div_cnt;
+    wire div_hit = (sck_div == 2'd0) || (div_cnt >= sck_div);
     always @ (posedge clk or negedge rst_n)
         if(!rst_n) begin
             sck      <= 1'b0;
             sck_lead <= 1'b0;
+            div_cnt  <= 2'd0;
         end else if(state == BUSY) begin
+            div_cnt <= div_hit ? 2'd0 : div_cnt + 2'd1;
             if (!sck_lead) begin
                 sck_lead <= 1'b1;            // 首拍留出 tCSP 窗口
                 sck      <= 1'b0;
-            end else
-                sck <= ~ sck;
+            end else if (div_hit && !done)
+                sck <= ~ sck;                // done 后停钟，消除帧尾多 1 个 SCK
         end else begin
             sck      <= 1'b0;
             sck_lead <= 1'b0;
+            div_cnt  <= 2'd0;
         end
 
     // done disappears when IDLE clears counter; finish the hold independently.
@@ -126,7 +135,7 @@ module qspi_engine_ef #(
     always @ (posedge clk or negedge rst_n)
         if(!rst_n)
             counter <= 9'b0;
-        else if(sck & ~done)
+        else if(sck & div_hit & ~done)
             counter <= counter + 1'b1;
         else if(state == IDLE)
             counter <= 9'b0;
@@ -170,7 +179,7 @@ module qspi_engine_ef #(
 
     always @ (posedge clk)
         if(counter >= data_start && counter < final_count)
-            if(sck)
+            if(sck & div_hit)
                 if(qpi | qspi)      // 四线：每采样 1 nibble
                     data[byte_index] <= {data[byte_index][3:0], din};
                 else                // SPI 单线：每采样 1 位（io1=SO）

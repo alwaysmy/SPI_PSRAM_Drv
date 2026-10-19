@@ -117,9 +117,10 @@ module psram_qspi_model #(
     end
     always @(posedge csn) begin
         cs_rise_t = $realtime;
-        // 9F 必须输出完整 64bit ID 后才允许 CS# 撤销
-        if (is_id && (id_sent < 7'd64)) begin
-            $display("[%0t] MODEL ERROR: 9F aborted before 64bit ID completed (id_sent=%0d)",
+        // 9F 允许 CE# 提前终止读（本项目只读 MFID+KGD 2 字节）；允许帧尾最后一个下降沿
+        // 多移出 1 位（主机不采样），要求已输出位数 >=8 且最多比整字节多 1 位
+        if (is_id && ((id_sent < 7'd8) || (id_sent[2:0] > 3'd1))) begin
+            $display("[%0t] MODEL ERROR: 9F terminated too early / mid-byte (id_sent=%0d)",
                      $time, id_sent);
             perr_main <= perr_main + 1'b1;
         end
@@ -159,8 +160,20 @@ module psram_qspi_model #(
             is_id     = 1'b0;
             addr_bitcnt = 5'd0;                  // 新命令重新计地址位
             case (c)
-                8'h03: begin phase = PH_ADDR; waitc = 5'd0; end                    // SPI 慢读
-                8'h0B: begin phase = PH_ADDR; waitc = qpi ? 5'd4 : 5'd8; end       // Fast Read
+                8'h03: begin                                                       // SPI 慢读（QPI 下 N/A）
+                    if (qpi) begin
+                        $display("[%0t] MODEL ERROR: 03 (slow read) is N/A in QPI mode", $time);
+                        perr_main <= perr_main + 1'b1;
+                    end
+                    phase = PH_ADDR; waitc = 5'd0;
+                end
+                8'h0B: begin                                                       // Fast Read（QPI 下 N/A）
+                    if (qpi) begin
+                        $display("[%0t] MODEL ERROR: 0B (fast read) is N/A in QPI mode", $time);
+                        perr_main <= perr_main + 1'b1;
+                    end
+                    phase = PH_ADDR; waitc = qpi ? 5'd4 : 5'd8;
+                end
                 8'hEB: begin phase = PH_ADDR; waitc = 5'd6; quad_data = 1'b1; end  // Fast Read Quad
                 8'h02: begin phase = PH_ADDR; cur_wr = 1'b1; end                   // Write
                 8'h38: begin phase = PH_ADDR; cur_wr = 1'b1; quad_data = 1'b1; end // Quad Write
@@ -190,6 +203,8 @@ module psram_qspi_model #(
                         $display("[%0t] MODEL ERROR: F5 while in SPI mode", $time);
                         perr_main <= perr_main + 1'b1;
                     end
+                    qpi    <= 1'b0;              // 退出 QPI：后续命令回到 SPI 模式
+                    rst_arm = 1'b0;
                     phase = PH_CMD;
                 end
                 8'h66: begin rst_arm = 1'b1; phase = PH_CMD; end                   // 复位使能

@@ -14,7 +14,10 @@ module psram_jtag_top (
     output wire [2:0]  led            // led0=init_done 心跳 / led1=MMCM 锁定 / led2=事务活动
 );
 
-    //------------------------------------------------------------------ MMCM：50M -> 100M
+    //------------------------------------------------------------------ MMCM：50M -> 125M
+    // 注意：MULT=25/DIV=10 时 VCO=1250MHz、CLKOUT0=125MHz（不是 100MHz）。
+    // 引擎/PHY 的 CLK_FREQ_MHZ 必须按真实 125MHz 传，否则 tPU=120us(<150us)、
+    // tCHD=16ns(<20ns)、tCPH=40ns(<50ns) 全部不达标，该位流的板级结论不可信。
     wire clkfb, clk100_u, clk100, mmcm_locked;
     MMCME2_BASE #(
         .BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(20.000),
@@ -98,7 +101,7 @@ module psram_jtag_top (
         .ADDR_WIDTH   (23),
         .ID_WIDTH     (1),
         .BURST_BYTES  (32),
-        .CLK_FREQ_MHZ (100)
+        .CLK_FREQ_MHZ (125)          // 真实 clk100 = 125MHz（见 MMCM 注释）
     ) u_psram (
         .clk(clk100), .rst_n(rst_n),
         .awid(m_awid), .awaddr(m_awaddr[22:0]), .awlen(m_awlen), .awburst(m_awburst),
@@ -119,7 +122,7 @@ module psram_jtag_top (
 
     psram_phy_ef #(
         .DATA_BYTES  (32),
-        .CLK_FREQ_MHZ(100),
+        .CLK_FREQ_MHZ(125),          // 与引擎一致（tCEM 看门狗换算）
         .TCEM_US     (8)
     ) u_phy (
         .clk(clk100), .rst_n(rst_n),

@@ -18,13 +18,13 @@ module tb_l3_native;
 
     reg          wr_valid = 1'b0;
     reg [AW-1:0] wr_addr;
-    reg [7:0]    wr_len;
+    reg [5:0]    wr_len;
     reg [DW-1:0] wr_data;
     wire         wr_ready;
 
     reg          rd_req = 1'b0;
     reg [AW-1:0] rd_addr;
-    reg [7:0]    rd_len;
+    reg [5:0]    rd_len;
     wire         rd_accept, rd_valid;
     wire [DW-1:0] rd_data;
     reg          rd_ready = 1'b0;
@@ -94,7 +94,7 @@ module tb_l3_native;
         begin
             nbeats = (len + BPB - 1) / BPB;
             @(negedge clk);
-            wr_valid = 1'b1; wr_addr = a; wr_len = len[7:0];
+            wr_valid = 1'b1; wr_addr = a; wr_len = len[5:0];
             for (b = 0; b < nbeats; b = b + 1) begin
                 wr_data = 32'hA0B0C0D0 + b + seed[7:0];
                 while (wr_ready !== 1'b1) @(negedge clk);
@@ -108,7 +108,7 @@ module tb_l3_native;
             wr_valid = 1'b0;
 
             @(negedge clk);
-            rd_req = 1'b1; rd_addr = a; rd_len = len[7:0];
+            rd_req = 1'b1; rd_addr = a; rd_len = len[5:0];
             while (rd_accept !== 1'b1) @(negedge clk);
             rd_req = 1'b0;
             rd_ready = 1'b1;

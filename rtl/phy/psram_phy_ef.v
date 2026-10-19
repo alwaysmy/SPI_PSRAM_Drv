@@ -5,8 +5,8 @@
 // 职责：
 //  · core 事务（cmd/addr/len + 字节流）-> 引擎分块事务（[P6] 后单块可达 32 字节）：
 //      66/99/35 -> short_cmd 纯命令（SPI 模式）
-//      9F       -> SPI 读 8 字节 ID：CMD(8) + 24bit Address + MFID/KGD/EID[47:0]
-//                  （datasheet Fig.12；core 只用 KGD=byte1，但必须收满 8 字节才对齐）
+//      9F       -> SPI 读 ID：CMD(8) + 24bit Address + MFID/KGD 2 字节（datasheet Fig.12；
+//                  core 只需 KGD=byte1，EID 不读；读由 CE# 拉高正常终止）
 //      EB 读    -> qpi=1, wait_states=6, 分块读
 //      38 写    -> qpi=1, 先收齐块字节再 start（data_i 稳定后发）
 //  · 写装配：字节按 lane 累积 wacc | (wbyte << 8*wcnt)，data_i[7:0]=线上首字节(小地址)
@@ -50,6 +50,17 @@ module psram_phy_ef #(
     localparam [7:0] CMD_RDID = 8'h9F;
     localparam integer SZW = $clog2(DATA_BYTES+1);
 
+    //------------------------------------------------------------------ init 慢速时钟选择（[P9]）
+    // init 阶段（复位后到 35 进 QPI 完成）sclk=clk/4，完成后退回 clk/2：
+    //   · APS1604M 的 9F 上限 33MHz（LY68/ESP 为 133MHz），clk/4 在 100MHz 引擎=25MHz、
+    //     125MHz 引擎=31.25MHz，均 <=33MHz；
+    //   · 9F 只读 MFID+KGD 2 字节 = 8+24+16 = 48 sclk，@31.25MHz 1.54us < APS tCEM 3us 扩展档。
+    reg  init_phase;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n)     init_phase <= 1'b1;
+        else if (qpi_mode) init_phase <= 1'b0;   // 35 完成后 core 置 qpi_mode=1
+    wire [1:0] eng_sck_div = init_phase ? 2'd1 : 2'd0;
+
     //------------------------------------------------------------------ 引擎例化 + IO 层
     wire               e_done, e_sck, e_ce_n;
     wire [3:0]         e_dout, e_douten, e_din;
@@ -68,6 +79,7 @@ module psram_phy_ef #(
         .wait_states(e_wait), .cmd(e_cmd),
         .rd_wr(e_rdwr), .qspi(1'b0), .qpi(e_qpi),
         .short_cmd(e_short), .no_addr(e_noaddr), .cmd_all4(e_all4),
+        .sck_div(eng_sck_div),
         .sck(e_sck), .ce_n(e_ce_n),
         .din(e_din), .dout(e_dout), .douten(e_douten)
     );
@@ -97,7 +109,7 @@ module psram_phy_ef #(
     localparam [2:0] S_IDLE     = 3'd0,
                      S_WCOLLECT = 3'd1,   // 收集写块字节（<=DATA_BYTES）
                      S_EWAIT    = 3'd2,   // 等引擎 done
-                     S_RPUSH    = 3'd3,   // 推读字节（9F 推 8 字节真实 ID）
+                     S_RPUSH    = 3'd3,   // 推读字节（9F 推 2 字节 MFID/KGD）
                      S_GUARD    = 3'd4,   // tCPH 守卫后报 done
                      S_CGUARD   = 3'd5;   // 分块间 tCPH 守卫（续块不报 done）
     reg [2:0] st;
@@ -176,13 +188,15 @@ module psram_phy_ef #(
                             e_size <= {{(SZW-1){1'b0}},1'b1}; e_addr <= 24'd0; e_start <= 1'b1;
                             st <= S_EWAIT;
                         end else if (txn_cmd == CMD_RDID) begin
-                            // 9F 读 ID：datasheet Fig.12 -> CMD(8) + 24bit Address + 8 字节 ID
+                            // 9F 读 ID：datasheet Fig.12 -> CMD(8) + 24bit Address + ID 字节流
                             // （MFID / KGD / EID[47:0]）。必须走地址阶段：跳过地址会让采样窗
                             // 整体前移 24bit，KGD 落不进采样窗，正常芯片也只会读到浮空值。
-                            // 事务长度 96 sclk（8+24+64），sclk<=25MHz 时 3.84us < tCEM 8us。
+                            // 只读前 2 字节（MFID+KGD，core 只校验 KGD）：48 sclk，
+                            // APS tCEM 3us 扩展档下 31.25MHz 仅 1.54us；读由 CE# 拉高终止是
+                            // datasheet 允许的正常读终止，不必读满 8 字节 EID。
                             e_cmd <= txn_cmd; e_short <= 1'b0; e_noaddr <= 1'b0;
                             e_rdwr <= 1'b1; e_qpi <= 1'b0; e_wait <= 4'd0; e_all4 <= 1'b0;
-                            e_size <= 8; e_addr <= 24'd0; e_start <= 1'b1;
+                            e_size <= 2; e_addr <= 24'd0; e_start <= 1'b1;
                             st <= S_EWAIT;
                         end else if (txn_wr) begin
                             // 写：先收第一块
@@ -229,7 +243,7 @@ module psram_phy_ef #(
                         if (e_short) begin
                             st <= S_GUARD;                         // 66/99/35
                         end else if (l_rdid) begin
-                            ridx <= 6'd0; npush <= 6'd7;      // 8 字节真实 ID
+                            ridx <= 6'd0; npush <= 6'd1;      // MFID + KGD 2 字节
                             rbyte <= e_data_o[7:0]; rbyte_valid <= 1'b1;
                             st <= S_RPUSH;
                         end else if (!l_wr) begin
@@ -260,7 +274,7 @@ module psram_phy_ef #(
                         if (ridx == npush) begin
                             rbyte_valid <= 1'b0;
                             if (l_rdid) begin
-                                st <= S_GUARD;                     // 8 字节真实 ID 已推完
+                                st <= S_GUARD;                     // MFID+KGD 2 字节已推完
                             end else begin
                                 t_rem = remaining - chunk_bytes(e_size);
                                 if (t_rem != 16'd0) begin

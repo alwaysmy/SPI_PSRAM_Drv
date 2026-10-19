@@ -39,16 +39,13 @@ set_property -dict {PACKAGE_PIN T3  IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {p
 set_property PULLUP TRUE [get_ports {psram_io[*]}]
 set_property PULLUP TRUE [get_ports {psram_csn}]
 
-#------------------------------------------------------------------ LED（3 个：K18/H17/B12，标准照抄 xillydemo.xdc）
-set_property PACKAGE_PIN K18 [get_ports {led[0]}]
-set_property PACKAGE_PIN H17 [get_ports {led[1]}]
-set_property PACKAGE_PIN B12 [get_ports {led[2]}]
-set_property IOSTANDARD LVCMOS33 [get_ports {led[0]}]
-set_property IOSTANDARD LVCMOS25 [get_ports {led[1]}]
-set_property IOSTANDARD LVCMOS25 [get_ports {led[2]}]
+#------------------------------------------------------------------ LED（载板 2 个：U10=PL_LED / K18=PL_LED1）
+# 原 K18/H17/B12 是照抄 xillydemo（Trenz 板）；本载板 H17/B12 实为 Bank15 的 CN7 pin 77/41，
+# 不是 LED，驱动它们会把状态送到 CN7 连接器，必须改成载板实际 LED。
+set_property -dict {PACKAGE_PIN U10 IOSTANDARD LVCMOS33} [get_ports {led[0]}]
+set_property -dict {PACKAGE_PIN K18 IOSTANDARD LVCMOS33} [get_ports {led[1]}]
 set_property DRIVE 4 [get_ports {led[0]}]
 set_property DRIVE 4 [get_ports {led[1]}]
-set_property DRIVE 4 [get_ports {led[2]}]
 set_false_path -to [get_ports -filter { NAME =~ "led*" }]
 
 #------------------------------------------------------------------ 备注
