@@ -29,7 +29,7 @@ module psram_qspi_model #(
     parameter integer TCEM_NS         = 8000,     // CE# 单次低电平上限（标准档 8us）
     parameter integer TACP_NS         = 6,        // tACLK：下降沿后输出有效延迟（2~6ns）
     parameter integer TCHD_NS         = 20,       // 最后上升沿后 CE# 保持下限
-    parameter integer TCPH_NS         = 18,       // 事务间 CE# 高电平下限
+    parameter integer TCPH_NS         = 50,       // 事务间 CE# 高电平下限（LY68 Table9 ≥50ns；APS 18ns，取严格值）
     parameter integer VERBOSE         = 0
 )(
     input  wire       csn,

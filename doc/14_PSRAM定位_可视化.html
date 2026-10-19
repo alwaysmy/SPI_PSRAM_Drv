@@ -115,7 +115,7 @@
       <tr><td>旧 RTL + 严格模型</td><td>init FAIL</td><td class="bad">idbuf=ff ff ff 0d ✓</td></tr>
     </table>
     <h3 style="margin-top:12px">回归</h3>
-    <div>iverilog 7 项（L1/L1_BAD/L2/L3N/L3A/L3PHY/L4）：<span class="ok">7/7 PASS，无编译警告</span></div>
+    <div>iverilog 8 项（L1/L1_BAD/L2/L3N/L3A/L3A-ZSTRB/L3PHY/L4）：<span class="ok">8/8 PASS，无编译警告</span></div>
     <div>Vivado 2023.1 xvlog（全部 RTL）：<span class="ok">0 error / 0 warning</span></div>
   </div>
 </div>
@@ -159,6 +159,8 @@
 <tr><td>D-08</td><td>仿真模型 9F 无地址 / SPI 地址只收 8bit / F5 / 03-0B</td><td>按三份 datasheet 修正 + 完整性检查</td></tr>
 <tr><td>D-09</td><td>TB：errs_base 太晚、无 tCSP 检查、位宽警告</td><td>分段基线 + TB 级 tCSP + 端口位宽</td></tr>
 <tr><td>D-11 <span class="tag fix">阻塞上板</span></td><td>selftest_top 先用后声明（st/T_IDLE），Vivado 报 VRFC 10-3380 → 自测位流无法构建</td><td>retry 块移到 FSM 声明之后；xvlog 全量 0 error/0 warning</td></tr>
+<tr><td>D-12 <span class="tag fix">P0</span></td><td>AXI4 全 0 WSTRB 写突发挂死（无 B 响应）</td><td>空写直接回 B；新增 tb_l3_axi4_zerostrb 回归用例</td></tr>
+<tr><td>D-13</td><td>模型 tCPH 断言 18ns 过松（datasheet ≥50ns）</td><td>默认改 50ns</td></tr>
 </table>
 
 <h2>⑦ 板子接上后的判读树</h2>

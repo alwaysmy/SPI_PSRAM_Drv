@@ -106,6 +106,14 @@ module tb_l3_phy;
     always @(negedge csn) begin
         csp_t_fall = $realtime;
         csp_first  = 1'b1;
+        // 同 delta 调度下 posedge sclk 可能先于本块执行而漏检；csn 下降后极短时间
+        // 若 sclk 已为高，则 tCSP≈0，直接判违规。
+        #0.001;
+        if (csn === 1'b0 && sclk === 1'b1 && csp_first) begin
+            csp_first = 1'b0;
+            csp_errs  = csp_errs + 1;
+            $display("[%0t] TB ERROR: tCSP ~0 ns (<2.5ns, same-tick SCK rise)", $realtime);
+        end
     end
     always @(posedge sclk) if (!csn && csp_first) begin
         csp_first = 1'b0;
@@ -292,11 +300,18 @@ module tb_l3_phy;
             if (init_done !== 1'b1) begin
                 errors = errors + 1; $display("FAIL: T5 re-init timeout");
             end else begin
+                // 收窄基线：复位打断产生的固定伪影在重 init 完成时计入基线；
+                // 之后 T5 的写/读事务若有新协议错误必须被发现（旧版把基线拖到写读之后）
+                errs_base = mdl_errs;
                 wr_burst(ra, BB, 32'hE5);
                 rd_burst(ra, BB, 32'hE5);
-                if (errors == 0) $display("PASS: T5 mid-transaction reset recovery");
+                if (mdl_errs != errs_base) begin
+                    errors = errors + 1;
+                    $display("FAIL: model protocol_errs in T5 post-reset transactions = %0d (base=%0d)",
+                             mdl_errs, errs_base);
+                end else if (errors == 0)
+                    $display("PASS: T5 mid-transaction reset recovery");
             end
-            errs_base = mdl_errs;   // T5 的复位伪影（tCHD+模式探测错误）自此计入基线
         end
 
         //---------------- T6 tCEM 看门狗注入（force 计数器逼近限值 -> dbg_info[1] 锁存）

@@ -180,6 +180,12 @@ module tb_l2_proto;
         end
         $display("[%0t] init done", $time);
         errs_base = mdl_errs;
+        // init 阶段协议错误必须为 0（旧版直接在 init 后取基线，init 错误被吸收）
+        if (errs_base != 0) begin
+            errors = errors + 1;
+            $display("FAIL: model protocol_errs in init = %0d", errs_base);
+        end else
+            $display("PASS: model protocol_errs == 0 after init");
 
         //---------------- 引脚级 init 序列
         // 双格式前导（芯片 SPI 冷启动视角）：QPI 格式 66/99 不完整被忽略 -> 可见 66 66 99 9F 35

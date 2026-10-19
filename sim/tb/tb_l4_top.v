@@ -33,6 +33,29 @@ module tb_l4_top;
     );
 
     //------------------------------------------------------------------ 看门狗 + 结果判定
+    // tCSP 检查（TB 级，不依赖模型）：CE# 下降沿到本帧第一个 SCK 上升沿 >= 2.5ns。
+    // 旧版 L4 无此检查，删掉 engine sck_lead 后 L4 仍 PASS（tCSP=0 不可见）。
+    realtime csp_t_fall;
+    reg      csp_first;
+    integer  csp_errs = 0;
+    always @(negedge psram_csn) begin
+        csp_t_fall = $realtime;
+        csp_first  = 1'b1;
+        #0.001;
+        if (psram_csn === 1'b0 && psram_sclk === 1'b1 && csp_first) begin
+            csp_first = 1'b0;
+            csp_errs  = csp_errs + 1;
+            $display("[%0t] TB ERROR: tCSP ~0 ns (<2.5ns, same-tick SCK rise)", $realtime);
+        end
+    end
+    always @(posedge psram_sclk) if (!psram_csn && csp_first) begin
+        csp_first = 1'b0;
+        if (($realtime - csp_t_fall) < 2.5) begin
+            csp_errs = csp_errs + 1;
+            $display("[%0t] TB ERROR: tCSP=%.1f ns < 2.5ns", $realtime, $realtime - csp_t_fall);
+        end
+    end
+
     always @(posedge sys_clk)
         if (dut.u_phy.e_start)
             $display("E %0t cmd=%02h addr=%06h size=%0d di_b0=%02h",
@@ -83,11 +106,11 @@ module tb_l4_top;
     initial begin
         wait (done_seen || fail_seen);
         #1000;
-        if (done_seen && !fail_seen && mdl_errs == 0)
-            $display("\n==== L4-TOP ALL PASS (protocol_errs=%0d) ====\n", mdl_errs);
+        if (done_seen && !fail_seen && mdl_errs == 0 && csp_errs == 0)
+            $display("\n==== L4-TOP ALL PASS (protocol_errs=%0d, tCSP violations=%0d) ====\n", mdl_errs, csp_errs);
         else
-            $display("\n==== L4-TOP FAIL: done=%b fail=%b model_errs=%0d ====\n",
-                     done_seen, fail_seen, mdl_errs);
+            $display("\n==== L4-TOP FAIL: done=%b fail=%b model_errs=%0d csp_errs=%0d ====\n",
+                     done_seen, fail_seen, mdl_errs, csp_errs);
         $finish;
     end
 

@@ -296,7 +296,14 @@ module psram_axi4_wrap #(
                 //------------------------------------------------ 队列段推入 core
                 W_PUSH: begin
                     if (!push_active) begin
-                        if (qcnt != 0 && c_wr_ready) begin
+                        if (qcnt == 0 && final_push) begin
+                            // AXI4 允许全 0 WSTRB 的空写突发（不写任何字节）：不能等队列，
+                            // 直接回 B 响应，否则 wst 永远停在 W_PUSH（已由 tb_l3_axi4_zerostrb 复现挂死）
+                            bid    <= awid_q;
+                            bresp  <= awresp_q;
+                            bvalid <= 1'b1;
+                            wst    <= W_BRESP;
+                        end else if (qcnt != 0 && c_wr_ready) begin
                             c_wr_addr  <= q_addr[qh[2:0]];
                             c_wr_len   <= q_len[qh[2:0]];
                             c_wr_data  <= q_word[qh[2:0]][0];
