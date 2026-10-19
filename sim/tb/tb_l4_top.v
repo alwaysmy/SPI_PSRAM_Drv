@@ -27,7 +27,9 @@ module tb_l4_top;
     );
 
     wire [7:0] mdl_errs;
-    psram_qspi_model #(.MEM_BYTES(1<<16), .TACP_NS(6), .VERBOSE(0)) mdl (
+    // tPU 与 TB 的仿真捷径一致（psram_top INIT_US=1，按 125MHz 参数 => 实际约 2.5us）；
+    // 若要验证 datasheet tPU，用 tb_psram_model_selftest 的 TPU 用例。
+    psram_qspi_model #(.MEM_BYTES(1<<16), .TACP_NS(6), .VERBOSE(0), .TPU_US(1)) mdl (
         .csn(psram_csn), .clk(psram_sclk), .io(psram_io),
         .dbg_cmd(), .dbg_cmd_valid(), .protocol_errs(mdl_errs)
     );

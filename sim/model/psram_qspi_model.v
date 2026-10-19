@@ -1,6 +1,6 @@
 `timescale 1ns / 1ps
 //=============================================================================================
-// psram_qspi_model : QSPI PSRAM 行为模型 v1.1（LY68L6400 / APS1604M / ESP-PSRAM64H 兼容）
+// psram_qspi_model : QSPI PSRAM 行为模型 v1.2（LY68L6400 / APS1604M / ESP-PSRAM64H 兼容）
 // 行为级，不可综合。依据三份 datasheet 命令真值表与 AC 时序表编写。
 //
 // 物理从机层（v1.1）：
@@ -10,12 +10,26 @@
 //   · 时序断言：tCEM(CS#低<=8us) / tCPH(事务间CS#高>=18ns) / tCHD(最后上升沿后CS#保持>=20ns，
 //     读终止建议 > tACLK+tCLK，见 LY68 §10.6) -> protocol_errs
 // 命令层：
-//   · 03/0B/EB/02/38/9F/35/F5/66/99/C0（B5/B1 未建，core 不用；8B/82 未建）
+//   · 03/0B/EB/02/38/9F/35/F5/66/99/C0（B5/B1 未建；8B/82 未建）
 //   · 9F：按 LY68L6400 v1.2 §12.4 Fig.12 实现 CMD(8)+24bit Address -> 8 字节 ID
 //     （MFID/KGD/EID[47:0]）。SPI 地址阶段必须收满 24bit，QPI 为 6 nibble。
 //   · C0：线性 burst <-> wrap-32 切换（108MHz 升级路径；wrap 窗口 32B 对齐回卷）
 //   · 模式违例检查：9F 仅 SPI、35 仅 SPI、F5 仅 QPI、99 须紧跟 66、66 后其他命令退出使能态
 //   · 9F 完整性检查：64bit ID 未输出完就撤销 CS# -> protocol_errs（防"提前终止被当作成功"）
+//
+// v1.2（2026-10-19）补强 —— 目标：模型能独立暴露 datasheet 违规，而不是迁就 DUT：
+//   · 上电 tPU 建模（TPU_US）：tPU 内命令帧不响应并计 protocol_errs（原模型完全不建模，
+//     TB 把 INIT_US 调小也不会失败；现由 tb_psram_model_selftest P1 专门验证）
+//   · tCSP 检查（CE#↓ 到本帧首个 SCK↑ >= TCSP_NS，默认 3ns）
+//   · APS tRST 检查（99 后 TRST_NS 内不得再发命令）
+//   · 三片档位 DEVICE：0=LY68/ESP（9F<=133MHz、tCEM 8us）；2=APS1604M（9F<=33MHz、
+//     tCEM 3us、9F 仅上电一次且必须紧跟 99）—— APS 专属检查仅在 DEVICE=2 时启用
+//   · tCPH 默认改 50ns（datasheet Table9，原 18ns 会把 25ns 间隔判为合法）
+//   · 注：SPI 模式 EB/38 的地址相位仍按 24bit 串行收（datasheet 为 Addr=Q）；本项目 EB/38
+//         只在 QPI 模式使用，该路径仅作占位。TACP_NS 延迟块在 sclk 半周期 <6ns（>~83MHz）
+//         时会漏 negedge —— 当前 TB 最高 25MHz、板级 62.5MHz，不触发；做 100MHz+ 仿真需改成
+//         三段式延迟。9F 的"非字节边界终止报错"是项目自定保守规则，非 datasheet 要求。
+//   · 自检套件：sim/tb/tb_psram_model_selftest.v（20 项合法/非法帧用例，回归项 MODEL_SELFTEST）
 // 与真机差异：不建驱动强度/IO 负载/VCC 频率档/内部刷新（对主机透明）
 //
 // 用法：clk 接 sclk；csn/io 直接对接 PHY 引脚；TB 观察 dbg_cmd 流与 protocol_errs。
@@ -26,10 +40,15 @@ module psram_qspi_model #(
     parameter [7:0]   MFID            = 8'h0D,    // Lyontek
     parameter [7:0]   KGD             = 8'h5D,
     parameter [47:0]  EID             = 48'h11_22_33_44_55_40, // EID[7:5]=010 -> 64Mb
-    parameter integer TCEM_NS         = 8000,     // CE# 单次低电平上限（标准档 8us）
+    parameter integer TCEM_NS         = 8000,     // CE# 单次低电平上限（标准档 8us；DEVICE=2 时强制 APS 3us）
     parameter integer TACP_NS         = 6,        // tACLK：下降沿后输出有效延迟（2~6ns）
     parameter integer TCHD_NS         = 20,       // 最后上升沿后 CE# 保持下限
     parameter integer TCPH_NS         = 50,       // 事务间 CE# 高电平下限（LY68 Table9 ≥50ns；APS 18ns，取严格值）
+    // ---- 器件档位与上电/建立时序检查（2026-10-19 补强，使仿真能独立暴露 datasheet 违规）----
+    parameter integer DEVICE          = 0,        // 0=LY68/ESP（9F≤133MHz）；2=APS1604M（9F≤33MHz、tCEM 3us、9F 仅上电一次）
+    parameter integer TPU_US          = 150,      // 上电 tPU：VCC 稳定后 tPU 内命令必须不响应（0=关闭检查）
+    parameter integer TCSP_NS         = 3,        // tCSP：CE#↓ 到首个 SCK↑ 下限（datasheet 2.5ns，留 0.5ns 容差）
+    parameter integer TRST_NS         = 50,       // APS：99 复位后 tRST 内不得再发命令
     parameter integer VERBOSE         = 0
 )(
     input  wire       csn,
@@ -81,6 +100,32 @@ module psram_qspi_model #(
     reg [6:0]  id_sent;                // 9F 已输出位数（8 字节 = 64）
     reg [4:0]  addr_bitcnt;            // SPI 地址阶段 24bit 计数（QPI 用 nib 6 拍）
 
+    //------------------------------------------------------------------ 器件档位 / 上电与建立时序（2026-10-19）
+    localparam integer TCEM_EFF = (DEVICE == 2) ? 3000 : TCEM_NS;   // APS 扩展档 3us
+    realtime t_cs_fall   = 0.0;        // 本帧 CE# 下降沿时刻
+    realtime t_rst_99    = 0.0;        // 最近一次 99 解码时刻
+    realtime t_sclk_prev = 0.0;        // 上一个 SCK 上升沿（测周期用）
+    realtime sclk_period = 0.0;        // 实测 SCK 周期
+    reg      csp_checked = 1'b0;       // 本帧 tCSP 已检查
+    reg      after_reset = 1'b0;       // 刚收到 99（APS：9F 必须紧跟）
+    reg      did_9f      = 1'b0;       // 本上电周期已用过 9F（APS：仅一次）
+    initial begin
+        t_cs_fall = 0.0; t_rst_99 = 0.0; t_sclk_prev = 0.0;
+        sclk_period = 0.0; csp_checked = 1'b0; after_reset = 1'b0; did_9f = 1'b0;
+    end
+    // 上电 tPU：仿真 0 时刻 VCC 稳定，tPU_US 之前从机不响应任何命令。
+    // 注意不能写成 wire：$realtime 不是信号，连续赋值只在常量变化时求值一次，
+    // 会把 boot_ok 永久锁在 t=0 的判定结果上。必须在每个时钟沿内联求值。
+
+    // 实测 SCK 周期（上升沿间隔；帧首重置，用于 APS 的 9F 33MHz 上限检查）
+    always @(posedge clk) begin
+        if (!csn) begin
+            if (t_sclk_prev != 0.0)
+                sclk_period = $realtime - t_sclk_prev;
+            t_sclk_prev = $realtime;
+        end
+    end
+
     // 错误计数（分寄存器避免多驱动）
     reg [7:0] perr_csn;    // CS# 时序类
     reg [7:0] perr_main;   // 协议类
@@ -106,7 +151,23 @@ module psram_qspi_model #(
     initial begin cs_fall_t = 0; cs_rise_t = 0; last_rise_t = 0; end
 
     always @(negedge csn) begin
-        cs_fall_t = $realtime;
+        cs_fall_t   = $realtime;
+        t_cs_fall   = $realtime;
+        csp_checked = 1'b0;
+        t_sclk_prev = 0.0;
+        sclk_period = 0.0;
+        // tPU：上电初始化 150us 内从机不响应任何命令（命令帧在 tPU 内出现即违规）
+        if ((TPU_US != 0) && ($realtime < TPU_US * 1000.0)) begin
+            $display("[%0t] MODEL ERROR: command frame during tPU (t=%0t ns < %0d us)",
+                     $time, $realtime, TPU_US);
+            perr_csn <= perr_csn + 1'b1;
+        end
+        // APS：99 复位后 tRST 内不得发新命令
+        if ((DEVICE == 2) && (t_rst_99 != 0.0) && (($realtime - t_rst_99) < TRST_NS)) begin
+            $display("[%0t] MODEL ERROR: command %.1f ns after 99 (< tRST %0d ns, APS)",
+                     $time, $realtime - t_rst_99, TRST_NS);
+            perr_csn <= perr_csn + 1'b1;
+        end
         // tCPH：距上次 CS# 上升沿
         if (cs_rise_t != 0 && (cs_fall_t - cs_rise_t) < TCPH_NS) begin
             $display("[%0t] MODEL ERROR: CE# high %0t ns < tCPH %0d ns",
@@ -125,10 +186,10 @@ module psram_qspi_model #(
             perr_main <= perr_main + 1'b1;
         end
         is_id = 1'b0;
-        // tCEM
-        if ($realtime - cs_fall_t > TCEM_NS) begin
+        // tCEM（DEVICE=2 时按 APS 扩展档 3us）
+        if ($realtime - cs_fall_t > TCEM_EFF) begin
             $display("[%0t] MODEL ERROR: CE# low for %0t ns > TCEM %0d ns (tCEM violation)",
-                     $time, $realtime - cs_fall_t, TCEM_NS);
+                     $time, $realtime - cs_fall_t, TCEM_EFF);
             perr_csn <= perr_csn + 1'b1;
         end
         // tCHD：距最后一个 sclk 上升沿
@@ -182,6 +243,24 @@ module psram_qspi_model #(
                         $display("[%0t] MODEL ERROR: 9F received in QPI mode", $time);
                         perr_main <= perr_main + 1'b1;
                     end
+                    // APS1604M：9F 仅上电初始化一次、必须紧跟 99、且 sclk<=33MHz
+                    if (DEVICE == 2) begin
+                        if (!after_reset) begin
+                            $display("[%0t] MODEL ERROR: APS 9F not right after Global Reset (99)", $time);
+                            perr_main <= perr_main + 1'b1;
+                        end
+                        if (did_9f) begin
+                            $display("[%0t] MODEL ERROR: APS 9F used more than once per power-up", $time);
+                            perr_main <= perr_main + 1'b1;
+                        end
+                        if (sclk_period != 0.0 && sclk_period < 30.3) begin
+                            $display("[%0t] MODEL ERROR: APS 9F sclk %.1f MHz > 33 MHz limit",
+                                     $time, 1000.0 / sclk_period);
+                            perr_main <= perr_main + 1'b1;
+                        end
+                    end
+                    did_9f      = 1'b1;
+                    after_reset = 1'b0;
                     phase    = PH_ADDR;              // Fig.12：先收 24bit 地址，再输出 8 字节 ID
                     waitc    = 5'd0;                 // 9F 无 wait cycle，地址后直接输出
                     quad_data= 1'b0;
@@ -214,6 +293,9 @@ module psram_qspi_model #(
                         perr_main <= perr_main + 1'b1;
                     end
                     qpi <= 1'b0; wrap32 <= 1'b0; rst_arm = 1'b0; phase = PH_CMD;
+                    t_rst_99    = $realtime;          // APS tRST 起点
+                    after_reset = 1'b1;               // APS：9F 必须紧跟 Global Reset
+                    did_9f      = 1'b0;
                 end
                 8'hC0: begin wrap32 <= ~wrap32; phase = PH_CMD; end                // burst 切换：线性<->wrap32
                 default: begin
@@ -224,13 +306,24 @@ module psram_qspi_model #(
             endcase
             // 66 之后收到其他命令 -> 退出复位使能态（datasheet 行为）
             if (c != 8'h66 && c != 8'h99) rst_arm = 1'b0;
+            // APS：只有 99 之后紧跟的 9F 合法；任何其他命令都会让 after_reset 失效
+            if (c != 8'h99 && c != 8'h9F) after_reset = 1'b0;
         end
     endtask
 
     //------------------------------------------------------------------ 主采样块（sclk 上升沿）
     always @(posedge clk) begin
-        if (!csn) begin
+        if (!csn && ((TPU_US == 0) || ($realtime >= TPU_US * 1000.0))) begin
             dbg_cmd_valid <= 1'b0;
+            // tCSP：本帧首个采样沿必须距 CE# 下降沿 >= TCSP_NS
+            if (!csp_checked && (phase == PH_CMD) && (bitc == 3'd0) && (nib == 2'd0)) begin
+                csp_checked = 1'b1;
+                if (($realtime - t_cs_fall) < TCSP_NS) begin
+                    $display("[%0t] MODEL ERROR: tCSP=%.1f ns < %0d ns",
+                             $time, $realtime - t_cs_fall, TCSP_NS);
+                    perr_main <= perr_main + 1'b1;
+                end
+            end
             case (phase)
                 //------------------------------------------------ 收命令
                 PH_CMD: begin
