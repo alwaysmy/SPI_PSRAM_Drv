@@ -80,13 +80,24 @@ module qspi_engine_ef #(
         else state <= nstate;
 
     // sck @ clk/2：仅在 BUSY 期间翻转（[P5] 起点/收尾/tail 恒 0，事务间相位干净）
+    // [P8] tCSP：CE# 下降沿到第一个 SCK 上升沿 >= 2.5ns。原实现 ce_n 与首个 sck 上升沿
+    //      同拍翻转（tCSP≈0，datasheet 违规，从机可能丢首个时钟/命令首 bit）；
+    //      BUSY 首拍先只拉低 CE#、SCK 保持低一个 clk，再从下一拍开始翻转。
+    reg sck_lead;
     always @ (posedge clk or negedge rst_n)
-        if(!rst_n)
-            sck <= 1'b0;
-        else if(state == BUSY)
-            sck <= ~ sck;
-        else
-            sck <= 1'b0;
+        if(!rst_n) begin
+            sck      <= 1'b0;
+            sck_lead <= 1'b0;
+        end else if(state == BUSY) begin
+            if (!sck_lead) begin
+                sck_lead <= 1'b1;            // 首拍留出 tCSP 窗口
+                sck      <= 1'b0;
+            end else
+                sck <= ~ sck;
+        end else begin
+            sck      <= 1'b0;
+            sck_lead <= 1'b0;
+        end
 
     // done disappears when IDLE clears counter; finish the hold independently.
     always @ (posedge clk or negedge rst_n)

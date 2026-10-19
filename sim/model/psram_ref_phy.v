@@ -143,19 +143,17 @@ module psram_ref_phy #(
             end
 
             //---------------- 地址（len>0 或需要地址的命令才有；纯命令 66/99/35/F5/C0 直接结束）
-            if (l_len != 0 || l_cmd == 8'h9F) begin
-                // 9F 无地址；其余读/写带 24bit 地址
-                if (l_cmd != 8'h9F) begin
-                    if (l_qpi) begin
-                        for (i = 5; i >= 0; i = i - 1) begin
-                            io_out = l_addr >> (i*4);
-                            #(TCLK/2); sclk = 1'b1; #(TCLK/2); sclk = 1'b0;
-                        end
-                    end else begin
-                        for (i = 23; i >= 0; i = i - 1) begin
-                            io_out[0] = l_addr[i];
-                            #(TCLK/2); sclk = 1'b1; #(TCLK/2); sclk = 1'b0;
-                        end
+            // 9F Read ID 同样有 24bit 地址阶段（datasheet Fig.12：cmd+addr -> MFID/KGD/EID）
+            if (l_len != 0) begin
+                if (l_qpi) begin
+                    for (i = 5; i >= 0; i = i - 1) begin
+                        io_out = l_addr >> (i*4);
+                        #(TCLK/2); sclk = 1'b1; #(TCLK/2); sclk = 1'b0;
+                    end
+                end else begin
+                    for (i = 23; i >= 0; i = i - 1) begin
+                        io_out[0] = l_addr[i];
+                        #(TCLK/2); sclk = 1'b1; #(TCLK/2); sclk = 1'b0;
                     end
                 end
 

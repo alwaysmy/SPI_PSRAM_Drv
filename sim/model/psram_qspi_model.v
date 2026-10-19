@@ -11,8 +11,11 @@
 //     读终止建议 > tACLK+tCLK，见 LY68 §10.6) -> protocol_errs
 // 命令层：
 //   · 03/0B/EB/02/38/9F/35/F5/66/99/C0（B5/B1 未建，core 不用；8B/82 未建）
+//   · 9F：按 LY68L6400 v1.2 §12.4 Fig.12 实现 CMD(8)+24bit Address -> 8 字节 ID
+//     （MFID/KGD/EID[47:0]）。SPI 地址阶段必须收满 24bit，QPI 为 6 nibble。
 //   · C0：线性 burst <-> wrap-32 切换（108MHz 升级路径；wrap 窗口 32B 对齐回卷）
 //   · 模式违例检查：9F 仅 SPI、35 仅 SPI、F5 仅 QPI、99 须紧跟 66、66 后其他命令退出使能态
+//   · 9F 完整性检查：64bit ID 未输出完就撤销 CS# -> protocol_errs（防"提前终止被当作成功"）
 // 与真机差异：不建驱动强度/IO 负载/VCC 频率档/内部刷新（对主机透明）
 //
 // 用法：clk 接 sclk；csn/io 直接对接 PHY 引脚；TB 观察 dbg_cmd 流与 protocol_errs。
@@ -75,6 +78,8 @@ module psram_qspi_model #(
     reg        drive_en;               // 输出使能（延迟驱动用）
 
     reg [7:0]  din_s;                  // 写数据移位
+    reg [6:0]  id_sent;                // 9F 已输出位数（8 字节 = 64）
+    reg [4:0]  addr_bitcnt;            // SPI 地址阶段 24bit 计数（QPI 用 nib 6 拍）
 
     // 错误计数（分寄存器避免多驱动）
     reg [7:0] perr_csn;    // CS# 时序类
@@ -89,6 +94,8 @@ module psram_qspi_model #(
         dout_vec = 64'd0; dphase = 1'b0; bitsent = 3'd0;
         dbg_cmd = 8'h0; dbg_cmd_valid = 1'b0;
         perr_csn = 8'd0; perr_main = 8'd0;
+        id_sent = 7'd0;
+        addr_bitcnt = 5'd0;
     end
 
     //------------------------------------------------------------------ 错误计数（单驱动：分寄存器后相加）
@@ -110,6 +117,13 @@ module psram_qspi_model #(
     end
     always @(posedge csn) begin
         cs_rise_t = $realtime;
+        // 9F 必须输出完整 64bit ID 后才允许 CS# 撤销
+        if (is_id && (id_sent < 7'd64)) begin
+            $display("[%0t] MODEL ERROR: 9F aborted before 64bit ID completed (id_sent=%0d)",
+                     $time, id_sent);
+            perr_main <= perr_main + 1'b1;
+        end
+        is_id = 1'b0;
         // tCEM
         if ($realtime - cs_fall_t > TCEM_NS) begin
             $display("[%0t] MODEL ERROR: CE# low for %0t ns > TCEM %0d ns (tCEM violation)",
@@ -143,6 +157,7 @@ module psram_qspi_model #(
             cur_wr    = 1'b0;
             quad_data = qpi;                     // QPI 下数据一律 4 线
             is_id     = 1'b0;
+            addr_bitcnt = 5'd0;                  // 新命令重新计地址位
             case (c)
                 8'h03: begin phase = PH_ADDR; waitc = 5'd0; end                    // SPI 慢读
                 8'h0B: begin phase = PH_ADDR; waitc = qpi ? 5'd4 : 5'd8; end       // Fast Read
@@ -154,10 +169,12 @@ module psram_qspi_model #(
                         $display("[%0t] MODEL ERROR: 9F received in QPI mode", $time);
                         perr_main <= perr_main + 1'b1;
                     end
-                    phase    = PH_DOUT;
+                    phase    = PH_ADDR;              // Fig.12：先收 24bit 地址，再输出 8 字节 ID
+                    waitc    = 5'd0;                 // 9F 无 wait cycle，地址后直接输出
                     quad_data= 1'b0;
                     is_id    = 1'b1;
                     dout_vec <= {MFID, KGD, EID};
+                    id_sent  = 7'd0;
                     dphase   = 1'b0;
                     bitsent  = 3'd0;
                 end
@@ -231,13 +248,14 @@ module psram_qspi_model #(
                         end else
                             bitc <= bitc + 1'b1;
                     end else begin
+                        // SPI 地址阶段是 24bit（原实现用 3bit bitc 只收 8 位就进数据相位）
                         addr_s <= {addr_s[22:0], io_in[0]};
-                        if (bitc == 3'd7) begin
-                            bitc     <= 3'd0;
+                        if (addr_bitcnt == 5'd23) begin
+                            addr_bitcnt = 5'd0;
                             addr_reg <= {addr_s[22:0], io_in[0]};
                             addr_enter;
                         end else
-                            bitc <= bitc + 1'b1;
+                            addr_bitcnt <= addr_bitcnt + 5'd1;
                     end
                 end
                 //------------------------------------------------ dummy 等待（读专用；写 waitc=0 不经此）
@@ -314,10 +332,11 @@ module psram_qspi_model #(
     // 数值在下降沿准备好，TACLK_NS 后上线（datasheet: data available tACLK after falling edge）；
     // 若期间 CS# 已撤销则转高阻（模拟 tHZ <= 6ns）
     always @(negedge clk) begin
-        if (!csn && (phase == PH_DOUT || is_id)) begin
+        if (!csn && (phase == PH_DOUT)) begin
             if (is_id) begin
                 io_out[1] <= dout_vec[63];
                 dout_vec  <= dout_vec << 1;
+                id_sent   <= id_sent + 1'b1;
                 drive_en  <= 1'b1;
             end else if (quad_data) begin
                 if (dphase == 1'b0) begin
