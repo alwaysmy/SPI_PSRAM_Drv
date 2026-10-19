@@ -1,0 +1,366 @@
+{
+  "Timestamp": "2026-09-07T12:19:19.6473784+08:00",
+  "Devices": [
+    {
+      "Status": "OK",
+      "Class": "Bluetooth",
+      "FriendlyName": "MediaTek Bluetooth Adapter",
+      "InstanceId": "USB\\VID_0489&PID_E156&MI_00\\8&2C00F175&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB 根集线器(USB 3.0)",
+      "InstanceId": "USB\\ROOT_HUB30\\5&132641F2&0&0",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_3554&PID_FA09&MI_00\\9&361EFED3&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_046D&PID_C53F&MI_01\\9&157D8C76&0&0001",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "Camera",
+      "FriendlyName": "HP Wide Vision FHD Camera",
+      "InstanceId": "USB\\VID_04CA&PID_7086&MI_00\\9&24B3143E&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_0D28&PID_0204&MI_03\\A&258C9438&0&0003",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_04CA&PID_7086\\200901010001",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "Ports",
+      "FriendlyName": "USB 串行设备 (COM39)",
+      "InstanceId": "USB\\VID_FFFF&PID_FFFF&MI_00\\A&F52FCD3&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_3554&PID_FA09&MI_01\\9&361EFED3&0&0001",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_046D&PID_C53F&MI_02\\9&157D8C76&0&0002",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 USB 集线器",
+      "InstanceId": "USB\\VID_05E3&PID_0610\\6&3C22883&0&2",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_8888&PID_7A95\\0123456789",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Serial Converter",
+      "InstanceId": "USB\\VID_0403&PID_6014\\6&1266488A&0&2",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USBDevice",
+      "FriendlyName": "WebUSB: CMSIS-DAP",
+      "InstanceId": "USB\\VID_0D28&PID_0204&MI_04\\A&258C9438&0&0004",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 SuperSpeed USB 集线器",
+      "InstanceId": "USB\\VID_05E3&PID_0612\\7&32CD548A&0&1",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_046D&PID_C53F\\8&22E77FE0&0&1",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_3554&PID_FA09\\8&2D3F2771&0&1",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_0D8C&PID_016C\\7&1CFA5971&0&4",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_FFFF&PID_FFFF\\2022123456",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 USB 集线器",
+      "InstanceId": "USB\\VID_05E3&PID_0610\\7&1CFA5971&0&1",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_046D&PID_C54D&MI_00\\8&2673B0A9&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "DiskDrive",
+      "FriendlyName": "MBED VFS USB Device",
+      "InstanceId": "USBSTOR\\DISK&VEN_MBED&PROD_VFS&REV_0.1\\B&3AB8A003&0&000100011A5A5BB60000000000074CB5A5A5A5A597969908&0",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_0D8C&PID_016C&MI_03\\8&3503BFA6&0&0003",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 USB 集线器",
+      "InstanceId": "USB\\VID_1A86&PID_8091\\6&19DAB67E&0&1",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 USB 集线器",
+      "InstanceId": "USB\\VID_1A40&PID_0101\\7&AB098B6&0&4",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "Camera",
+      "FriendlyName": "HP IR Camera",
+      "InstanceId": "USB\\VID_04CA&PID_7086&MI_02\\9&24B3143E&0&0002",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 USB 集线器",
+      "InstanceId": "USB\\VID_1A86&PID_8091\\8&2D3F2771&0&3",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 USB 集线器",
+      "InstanceId": "USB\\VID_1A86&PID_8091\\6&3C22883&0&1",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB 大容量存储设备",
+      "InstanceId": "USB\\VID_0D28&PID_0204&MI_00\\A&258C9438&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USBDevice",
+      "FriendlyName": "CMSIS-DAP v2",
+      "InstanceId": "USB\\VID_0D28&PID_0204&MI_05\\A&258C9438&0&0005",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_046D&PID_C54D&MI_01\\8&2673B0A9&0&0001",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "WCH",
+      "FriendlyName": "WCH-LinkRV",
+      "InstanceId": "USB\\VID_1A86&PID_8010&MI_00\\8&295B875F&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_0489&PID_E156\\000000000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 USB 集线器",
+      "InstanceId": "USB\\VID_05E3&PID_0610\\8&2D3F2771&0&4",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 SuperSpeed USB 集线器",
+      "InstanceId": "USB\\VID_05E3&PID_0626\\6&3C22883&0&4",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_046D&PID_C54D\\314F39643235",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "Ports",
+      "FriendlyName": "USB 串行设备 (COM37)",
+      "InstanceId": "USB\\VID_0D28&PID_0204&MI_01\\A&258C9438&0&0001",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_0D28&PID_0204\\000100011A5A5BB60000000000074CB5A5A5A5A597969908",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "Net",
+      "FriendlyName": "Realtek USB FE Family Controller",
+      "InstanceId": "USB\\VID_0BDA&PID_8152\\00E04C360276",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_046D&PID_C53F&MI_00\\9&157D8C76&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB 根集线器(USB 3.0)",
+      "InstanceId": "USB\\ROOT_HUB30\\5&101BC271&0&0",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB Composite Device",
+      "InstanceId": "USB\\VID_1A86&PID_8010\\96E68F061CCB",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "HIDClass",
+      "FriendlyName": "USB 输入设备",
+      "InstanceId": "USB\\VID_046D&PID_C54D&MI_02\\8&2673B0A9&0&0002",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "Ports",
+      "FriendlyName": "WCH-Link SERIAL (COM16)",
+      "InstanceId": "USB\\VID_1A86&PID_8010&MI_01\\8&295B875F&0&0001",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "MEDIA",
+      "FriendlyName": "USB Advanced Audio Device",
+      "InstanceId": "USB\\VID_0D8C&PID_016C&MI_00\\8&3503BFA6&0&0000",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "USB 根集线器(USB 3.0)",
+      "InstanceId": "USB\\ROOT_HUB30\\5&12BCC287&0&0",
+      "Problem": 0
+    },
+    {
+      "Status": "OK",
+      "Class": "USB",
+      "FriendlyName": "通用 USB 集线器",
+      "InstanceId": "USB\\VID_05E3&PID_0610\\9&17336BB1&0&3",
+      "Problem": 0
+    }
+  ],
+  "Endpoints": [
+    {
+      "Name": "xillyusb_00_read_32",
+      "Present": false,
+      "Target": "",
+      "Win32Error": 2
+    },
+    {
+      "Name": "xillyusb_00_write_32",
+      "Present": false,
+      "Target": "",
+      "Win32Error": 2
+    },
+    {
+      "Name": "xillyusb_00_read_8",
+      "Present": false,
+      "Target": "",
+      "Win32Error": 2
+    },
+    {
+      "Name": "xillyusb_00_write_8",
+      "Present": false,
+      "Target": "",
+      "Win32Error": 2
+    },
+    {
+      "Name": "xillyusb_00_mem_8",
+      "Present": false,
+      "Target": "",
+      "Win32Error": 2
+    }
+  ]
+}

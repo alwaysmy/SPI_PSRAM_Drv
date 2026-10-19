@@ -1,0 +1,22 @@
+[
+  {
+    "Path": "rtl/intf/psram_selftest_top.v",
+    "Unchanged": true
+  },
+  {
+    "Path": "rtl/intf/psram_top.v",
+    "Unchanged": true
+  },
+  {
+    "Path": "rtl/usb/psram_usb_bridge.v",
+    "Unchanged": true
+  },
+  {
+    "Path": "rtl/phy/psram_phy_ef.v",
+    "Unchanged": true
+  },
+  {
+    "Path": "rtl/phy/qspi_engine_ef.v",
+    "Unchanged": true
+  }
+]

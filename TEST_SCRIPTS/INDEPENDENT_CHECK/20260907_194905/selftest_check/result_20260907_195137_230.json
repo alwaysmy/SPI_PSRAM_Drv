@@ -1,0 +1,6 @@
+{
+  "CompileExit": 0,
+  "SimulationExit": 1,
+  "ExpectedReproductionExit": 1,
+  "Note": "Read run log: only REPRODUCED_SELFTEST_DISCONNECTED establishes reproduction; other failures do not."
+}

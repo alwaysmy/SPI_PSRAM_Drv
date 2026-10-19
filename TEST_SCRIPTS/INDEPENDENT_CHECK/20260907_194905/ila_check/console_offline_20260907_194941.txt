@@ -1,0 +1,141 @@
+ECHO is off.
+ECHO is off.
+
+****** Vivado v2023.1.1 (64-bit)
+  **** SW Build 3900603 on Fri Jun 16 19:31:24 MDT 2023
+  **** IP Build 3900379 on Sat Jun 17 05:28:05 MDT 2023
+  **** SharedData Build 3899622 on Fri Jun 16 03:34:24 MDT 2023
+    ** Copyright 1986-2022 Xilinx, Inc. All Rights Reserved.
+    ** Copyright 2022-2023 Advanced Micro Devices, Inc. All Rights Reserved.
+
+source check_ila_offline_20260907_194941.tcl
+# set check_dir [file normalize [file dirname [info script]]]
+# set input_dir [file join $check_dir inputs_20260907_194941]
+# puts "CHECK_VERSION [version -short] TCL=[info patchlevel]"
+CHECK_VERSION 2023.1.1 TCL=8.5.14
+# foreach api_name {upload_hw_ila_data write_hw_ila_data export_hw_ila_data} {
+#     puts "API_EXISTS $api_name [llength [info commands $api_name]]"
+#     set help_code [catch {help $api_name} help_result]
+#     puts "API_HELP_RESULT $api_name code=$help_code result=$help_result"
+# }
+API_EXISTS upload_hw_ila_data 0
+API_HELP_RESULT upload_hw_ila_data code=0 result=The command 'upload_hw_ila_data' is auto loaded by Tcl. To explicitly load the command type 'load_features labtools'.
+API_EXISTS write_hw_ila_data 0
+API_HELP_RESULT write_hw_ila_data code=0 result=The command 'write_hw_ila_data' is auto loaded by Tcl. To explicitly load the command type 'load_features labtools'.
+API_EXISTS export_hw_ila_data 0
+API_HELP_RESULT export_hw_ila_data code=1 result=ERROR: [Common 17-25] No topics matched 'export_hw_ila_data'
+
+# set contains_code [catch {string contains {init_done=1 st=6} {init_done=1}} contains_result]
+# puts "STRING_CONTAINS code=$contains_code result=$contains_result"
+STRING_CONTAINS code=1 result=unknown or ambiguous subcommand "contains": must be bytelength, compare, equal, first, index, is, last, length, map, match, range, repeat, replace, reverse, tolower, totitle, toupper, trim, trimleft, trimright, wordend, or wordstart
+# set simple_path [file normalize [file join $check_dir ../sources/syn/scripts/capture_simple.tcl]]
+# set simple_channel [open $simple_path r]
+# set simple_text [read $simple_channel]
+# close $simple_channel
+# set decision_script [join [lrange [split $simple_text \n] 29 30] \n]
+# puts "ORIGINAL_DECISION_BLOCK_BEGIN\n$decision_script\nORIGINAL_DECISION_BLOCK_END"
+ORIGINAL_DECISION_BLOCK_BEGIN
+    if {$id == 1 && $sv == 6} { set result "PASS" }
+    elseif {$sv == 7} { set result "FAIL" }
+ORIGINAL_DECISION_BLOCK_END
+# foreach simulated_state {6 7} {
+#     set id 1
+#     set sv $simulated_state
+#     set result UNKNOWN
+#     set decision_code [catch {eval $decision_script} decision_error]
+#     puts "DECISION_TEST id=$id sv=$sv catch_code=$decision_code result=$result error=$decision_error"
+# }
+DECISION_TEST id=1 sv=6 catch_code=1 result=PASS error=invalid command name "elseif"
+DECISION_TEST id=1 sv=7 catch_code=1 result=UNKNOWN error=invalid command name "elseif"
+# open_checkpoint [file join $input_dir psram_selftest_top_routed.dcp]
+Command: open_checkpoint D:/MyProjects/2_MyDesigns/6_HDL_Designs/SPI_PSRAM_Drv/TEST_SCRIPTS/INDEPENDENT_CHECK/20260907_194905/ila_check/inputs_20260907_194941/psram_selftest_top_routed.dcp
+
+Starting open_checkpoint Task
+
+Time (s): cpu = 00:00:00 ; elapsed = 00:00:00.028 . Memory (MB): peak = 304.867 ; gain = 8.883
+INFO: [Device 21-403] Loading part xc7a35tcsg325-2
+Netlist sorting complete. Time (s): cpu = 00:00:00 ; elapsed = 00:00:00.053 . Memory (MB): peak = 876.191 ; gain = 0.000
+INFO: [Netlist 29-17] Analyzing 245 Unisim elements for replacement
+INFO: [Netlist 29-28] Unisim Transformation completed in 0 CPU seconds
+INFO: [Project 1-479] Netlist was created with Vivado 2023.1.1
+INFO: [Project 1-570] Preparing netlist for logic optimization
+INFO: [Timing 38-478] Restoring timing data from binary archive.
+INFO: [Timing 38-479] Binary timing data restore complete.
+INFO: [Project 1-856] Restoring constraints from binary archive.
+INFO: [Project 1-853] Binary constraint restore complete.
+Reading XDEF placement.
+Reading placer database...
+Reading XDEF routing.
+Read XDEF Files: Time (s): cpu = 00:00:00 ; elapsed = 00:00:00.288 . Memory (MB): peak = 1599.102 ; gain = 8.219
+Restored from archive | CPU: 0.000000 secs | Memory: 0.000000 MB |
+Finished XDEF File Restore: Time (s): cpu = 00:00:00 ; elapsed = 00:00:00.288 . Memory (MB): peak = 1599.102 ; gain = 8.219
+Netlist sorting complete. Time (s): cpu = 00:00:00 ; elapsed = 00:00:00.002 . Memory (MB): peak = 1599.102 ; gain = 0.000
+INFO: [Project 1-111] Unisim Transformation Summary:
+  A total of 70 instances were transformed.
+  CFGLUT5 => CFGLUT5 (SRL16E, SRLC32E): 60 instances
+  IOBUF => IOBUF (IBUF, OBUFT): 4 instances
+  RAM32M => RAM32M (RAMD32(x6), RAMS32(x2)): 6 instances
+
+INFO: [Project 1-604] Checkpoint was created with Vivado v2023.1.1 (64-bit) build 3900603
+open_checkpoint: Time (s): cpu = 00:00:11 ; elapsed = 00:00:12 . Memory (MB): peak = 1599.102 ; gain = 1311.125
+# puts "DESIGN_TOP [get_property NAME [current_design]]"
+DESIGN_TOP checkpoint_psram_selftest_top_routed
+# set ila_cells [get_cells -quiet -hierarchical -filter {REF_NAME =~ ila*}]
+# puts "ILA_CELLS $ila_cells"
+ILA_CELLS u_ila u_ila/inst u_ila/inst/ila_core_inst u_ila/inst/ila_core_inst/ila_trace_memory_inst u_ila/inst/ila_core_inst/u_ila_cap_ctrl u_ila/inst/ila_core_inst/u_ila_regs u_ila/inst/ila_core_inst/u_ila_reset_ctrl u_ila/inst/ila_core_inst/u_trig u_ila/inst/ila_core_inst/xsdb_memory_read_inst u_ila/inst/ila_core_inst/ila_trace_memory_inst/SUBCORE_RAM_BLK_MEM_1.trace_block_memory u_ila/inst/ila_core_inst/ila_trace_memory_inst/SUBCORE_RAM_BLK_MEM_1.trace_block_memory/inst_blk_mem_gen u_ila/inst/ila_core_inst/ila_trace_memory_inst/SUBCORE_RAM_BLK_MEM_1.trace_block_memory/inst_blk_mem_gen/gnbram.gnativebmg.native_blk_mem_gen u_ila/inst/ila_core_inst/ila_trace_memory_inst/SUBCORE_RAM_BLK_MEM_1.trace_block_memory/inst_blk_mem_gen/gnbram.gnativebmg.native_blk_mem_gen/valid.cstr u_ila/inst/ila_core_inst/ila_trace_memory_inst/SUBCORE_RAM_BLK_MEM_1.trace_block_memory/inst_blk_mem_gen/gnbram.gnativebmg.native_blk_mem_gen/valid.cstr/ramloop[0].ram.r u_ila/inst/ila_core_inst/ila_trace_memory_inst/SUBCORE_RAM_BLK_MEM_1.trace_block_memory/inst_blk_mem_gen/gnbram.gnativebmg.native_blk_mem_gen/valid.cstr/ramloop[1].ram.r u_ila/inst/ila_core_inst/ila_trace_memory_inst/SUBCORE_RAM_BLK_MEM_1.trace_block_memory/inst_blk_mem_gen/gnbram.gnativebmg.native_blk_mem_gen/valid.cstr/ramloop[0].ram.r/prim_noinit.ram u_ila/inst/ila_core_inst/ila_trace_memory_inst/SUBCORE_RAM_BLK_MEM_1.trace_block_memory/inst_blk_mem_gen/gnbram.gnativebmg.native_blk_mem_gen/valid.cstr/ramloop[1].ram.r/prim_noinit.ram u_ila/inst/ila_core_inst/u_ila_cap_ctrl/U_CDONE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/U_NS0 u_ila/inst/ila_core_inst/u_ila_cap_ctrl/U_NS1 u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/U_CMPRESET u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter/U_SCE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter/U_SCMPCE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter/U_SCRST u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter/u_scnt_cmp u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter/u_scnt_cmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter/u_scnt_cmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter/u_scnt_cmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_sample_counter/u_scnt_cmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[1].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/U_WCE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/U_WHCMPCE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/U_WLCMPCE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_hcmp u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_lcmp u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_hcmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_hcmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_hcmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_hcmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[1].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_lcmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_lcmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_lcmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_ila_cap_ctrl/u_cap_addrgen/u_cap_window_counter/u_wcnt_lcmp/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[1].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_ila_regs/MU_SRL[0].mu_srl_reg u_ila/inst/ila_core_inst/u_ila_regs/MU_SRL[1].mu_srl_reg u_ila/inst/ila_core_inst/u_ila_regs/MU_SRL[2].mu_srl_reg u_ila/inst/ila_core_inst/u_ila_regs/MU_SRL[3].mu_srl_reg u_ila/inst/ila_core_inst/u_ila_regs/MU_SRL[4].mu_srl_reg u_ila/inst/ila_core_inst/u_ila_regs/TC_SRL[0].tc_srl_reg u_ila/inst/ila_core_inst/u_ila_regs/U_XSDB_SLAVE u_ila/inst/ila_core_inst/u_ila_regs/reg_15 u_ila/inst/ila_core_inst/u_ila_regs/reg_16 u_ila/inst/ila_core_inst/u_ila_regs/reg_17 u_ila/inst/ila_core_inst/u_ila_regs/reg_18 u_ila/inst/ila_core_inst/u_ila_regs/reg_19 u_ila/inst/ila_core_inst/u_ila_regs/reg_1a u_ila/inst/ila_core_inst/u_ila_regs/reg_6 u_ila/inst/ila_core_inst/u_ila_regs/reg_7 u_ila/inst/ila_core_inst/u_ila_regs/reg_8 u_ila/inst/ila_core_inst/u_ila_regs/reg_80 u_ila/inst/ila_core_inst/u_ila_regs/reg_81 u_ila/inst/ila_core_inst/u_ila_regs/reg_82 u_ila/inst/ila_core_inst/u_ila_regs/reg_83 u_ila/inst/ila_core_inst/u_ila_regs/reg_84 u_ila/inst/ila_core_inst/u_ila_regs/reg_85 u_ila/inst/ila_core_inst/u_ila_regs/reg_887 u_ila/inst/ila_core_inst/u_ila_regs/reg_88d u_ila/inst/ila_core_inst/u_ila_regs/reg_890 u_ila/inst/ila_core_inst/u_ila_regs/reg_9 u_ila/inst/ila_core_inst/u_ila_regs/reg_srl_fff u_ila/inst/ila_core_inst/u_ila_regs/reg_stream_ffd u_ila/inst/ila_core_inst/u_ila_regs/reg_stream_ffe u_ila/inst/ila_core_inst/u_ila_regs/reg_15/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_16/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_17/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_18/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_19/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_1a/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_6/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_7/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_8/I_EN_STAT_EQ1.U_STAT u_ila/inst/ila_core_inst/u_ila_regs/reg_80/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_81/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_82/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_83/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_84/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_85/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_887/I_EN_STAT_EQ1.U_STAT u_ila/inst/ila_core_inst/u_ila_regs/reg_88d/I_EN_STAT_EQ1.U_STAT u_ila/inst/ila_core_inst/u_ila_regs/reg_890/I_EN_STAT_EQ1.U_STAT u_ila/inst/ila_core_inst/u_ila_regs/reg_9/I_EN_STAT_EQ1.U_STAT u_ila/inst/ila_core_inst/u_ila_regs/reg_stream_ffd/I_EN_CTL_EQ1.U_CTL u_ila/inst/ila_core_inst/u_ila_regs/reg_stream_ffe/I_EN_STAT_EQ1.U_STAT u_ila/inst/ila_core_inst/u_ila_reset_ctrl/arm_detection_inst u_ila/inst/ila_core_inst/u_ila_reset_ctrl/asyncrounous_transfer.arm_in_transfer_inst u_ila/inst/ila_core_inst/u_ila_reset_ctrl/asyncrounous_transfer.arm_out_transfer_inst u_ila/inst/ila_core_inst/u_ila_reset_ctrl/asyncrounous_transfer.halt_in_transfer_inst u_ila/inst/ila_core_inst/u_ila_reset_ctrl/asyncrounous_transfer.halt_out_transfer_inst u_ila/inst/ila_core_inst/u_ila_reset_ctrl/halt_detection_inst u_ila/inst/ila_core_inst/u_trig/N_DDR_TC.N_DDR_TC_INST[0].U_TC u_ila/inst/ila_core_inst/u_trig/U_TM u_ila/inst/ila_core_inst/u_trig/N_DDR_TC.N_DDR_TC_INST[0].U_TC/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_trig/N_DDR_TC.N_DDR_TC_INST[0].U_TC/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_trig/N_DDR_TC.N_DDR_TC_INST[0].U_TC/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[0].U_M u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[1].U_M u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[2].U_M u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[3].U_M u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[4].U_M u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[0].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[0].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[0].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[1].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[1].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[1].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[2].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[2].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[2].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[3].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[3].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[3].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[3].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[1].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[3].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[2].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[3].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[3].U_ALL_SRL_SLICE u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[4].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[4].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT u_ila/inst/ila_core_inst/u_trig/U_TM/N_DDR_MODE.G_NMU[4].U_M/allx_typeA_match_detection.ltlib_v1_0_0_allx_typeA_inst/DUT/I_WHOLE_SLICE.G_SLICE_IDX[0].U_ALL_SRL_SLICE
+# foreach probe_number {0 1 2 3 4} {
+#     set probe_pins [get_pins -quiet -regexp "u_ila/probe${probe_number}(\\\[.*\\\])?"]
+#     puts "ILA_PROBE_WIDTH probe$probe_number [llength $probe_pins]"
+#     puts "ILA_PROBE_NETS probe$probe_number [get_nets -quiet -of_objects $probe_pins]"
+# }
+ILA_PROBE_WIDTH probe0 1
+ILA_PROBE_NETS probe0 init_done
+ILA_PROBE_WIDTH probe1 3
+ILA_PROBE_NETS probe1 st[2] st[1] st[0]
+ILA_PROBE_WIDTH probe2 8
+ILA_PROBE_NETS probe2 dbg_info[7] dbg_info[6] dbg_info[5] dbg_info[4] dbg_info[3] dbg_info[2] dbg_info[1] dbg_info[0]
+ILA_PROBE_WIDTH probe3 32
+ILA_PROBE_NETS probe3 last_rd_r[31] last_rd_r[30] last_rd_r[29] last_rd_r[28] last_rd_r[27] last_rd_r[26] last_rd_r[25] last_rd_r[24] last_rd_r[23] last_rd_r[22] last_rd_r[21] last_rd_r[20] last_rd_r[19] last_rd_r[18] last_rd_r[17] last_rd_r[16] last_rd_r[15] last_rd_r[14] last_rd_r[13] last_rd_r[12] last_rd_r[11] last_rd_r[10] last_rd_r[9] last_rd_r[8] last_rd_r[7] last_rd_r[6] last_rd_r[5] last_rd_r[4] last_rd_r[3] last_rd_r[2] last_rd_r[1] last_rd_r[0]
+ILA_PROBE_WIDTH probe4 8
+ILA_PROBE_NETS probe4 cal_pass txn_err qpi_mode txn_req txn_gnt txn_done wr_ready rd_accept
+# set ila_clock_pin [get_pins -quiet u_ila/clk]
+# puts "ILA_CLOCK_PIN $ila_clock_pin"
+ILA_CLOCK_PIN u_ila/clk
+# puts "ILA_CLOCK_NET [get_nets -quiet -of_objects $ila_clock_pin]"
+ILA_CLOCK_NET clk100
+# set ila_clocks [get_clocks -quiet -of_objects $ila_clock_pin]
+# foreach ila_clock $ila_clocks {
+#     puts "ILA_CLOCK name=$ila_clock period_ns=[get_property PERIOD $ila_clock]"
+# }
+ILA_CLOCK name=clk100_u period_ns=10.000
+# foreach debug_core [get_debug_cores -quiet] {
+#     puts "DEBUG_CORE $debug_core"
+#     report_property $debug_core
+# }
+DEBUG_CORE dbg_hub
+Property              Type    Read-only  Value
+CLASS                 string  true       debug_core
+C_CLK_INPUT_FREQ_HZ   string  false      300000000
+C_ENABLE_CLK_DIVIDER  string  false      false
+C_USER_SCAN_CHAIN     string  false      1
+NAME                  string  true       dbg_hub
+UUID                  string  true       00000000000000000000000000000000
+DEBUG_CORE u_ila
+Property               Type    Read-only  Value
+ALL_PROBE_SAME_MU      string  false      true
+ALL_PROBE_SAME_MU_CNT  string  false      1
+CLASS                  string  true       debug_core
+C_ADV_TRIGGER          string  false      false
+C_DATA_DEPTH           string  false      1024
+C_EN_STRG_QUAL         string  false      false
+C_INPUT_PIPE_STAGES    string  false      0
+C_TRIGIN_EN            string  false      false
+C_TRIGOUT_EN           string  false      false
+NAME                   string  true       u_ila
+UUID                   string  true       C30A833047BA52038DBC7E3E3214D902
+# write_debug_probes [file join $check_dir routed_export_20260907_194941.ltx]
+# puts "OFFLINE_CHECK_DONE"
+OFFLINE_CHECK_DONE
+# close_design
+# exit 0
+INFO: [Common 17-206] Exiting Vivado at Mon Sep  7 19:51:38 2026...

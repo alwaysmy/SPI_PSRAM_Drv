@@ -1,0 +1,86 @@
+[
+  {
+    "RelativePath": "rtl/intf/psram_selftest_top.v",
+    "LastWriteTime": "2026-09-07T14:20:02.9315640+08:00",
+    "Length": 5986,
+    "SHA256": "0C36F2D24601A58B08C012F43711A7220249355B7690EFF26296E15971550C67"
+  },
+  {
+    "RelativePath": "rtl/intf/psram_top.v",
+    "LastWriteTime": "2026-09-07T10:04:55.9677075+08:00",
+    "Length": 12570,
+    "SHA256": "2F047B2AA18D900676A0D33562E2BCB245C9422D10CB92D5C3C5F2355FD9B223"
+  },
+  {
+    "RelativePath": "rtl/usb/psram_usb_bridge.v",
+    "LastWriteTime": "2026-09-07T03:33:01.1179928+08:00",
+    "Length": 6783,
+    "SHA256": "A1CF62AFC0E7757113AACA47AA61441A5433924B94FA8F8C98AC373B2E99A24B"
+  },
+  {
+    "RelativePath": "syn/scripts/build_selftest.tcl",
+    "LastWriteTime": "2026-09-07T14:16:55.3364600+08:00",
+    "Length": 2280,
+    "SHA256": "CDCA067B7ABED2668E5EA94147E162F06079E23E1B7CC8F5B81FA96CA235D70D"
+  },
+  {
+    "RelativePath": "syn/scripts/program_board.tcl",
+    "LastWriteTime": "2026-09-07T14:11:19.2756580+08:00",
+    "Length": 746,
+    "SHA256": "D8E236A302D135A8266D9698FAE817286096DF0D1BA974F4B033AA9B7651F59F"
+  },
+  {
+    "RelativePath": "syn/scripts/capture_ila3.tcl",
+    "LastWriteTime": "2026-09-07T17:25:31.5213850+08:00",
+    "Length": 1952,
+    "SHA256": "727686FE6BB7990156C7194B34A3195989B046C8B87979CEDB5F139F0CC1D196"
+  },
+  {
+    "RelativePath": "syn/scripts/export_ila.tcl",
+    "LastWriteTime": "2026-09-07T17:28:16.8086078+08:00",
+    "Length": 787,
+    "SHA256": "67460A9BF5AA1E1798313D79FDEA0121E2533CDCC4034EEA4BBD2323483500C0"
+  },
+  {
+    "RelativePath": "syn/xdc/psram_jtag.xdc",
+    "LastWriteTime": "2026-09-07T13:25:58.1622892+08:00",
+    "Length": 1979,
+    "SHA256": "2E0043D308DB4E8778C610567730D100B5C82F22574577BA8F9339F137C32BA2"
+  },
+  {
+    "RelativePath": "sim/scripts/psram_usb_test.py",
+    "LastWriteTime": "2026-09-07T13:07:59.2565166+08:00",
+    "Length": 3177,
+    "SHA256": "CD74B6E54AADC6CDF15FBC3DB777D9D30F0AB06A0C9CA29DE508FC048BFDD3B8"
+  },
+  {
+    "RelativePath": "sim/tb/tb_l4_top.v",
+    "LastWriteTime": "2026-09-07T03:40:29.2691870+08:00",
+    "Length": 3739,
+    "SHA256": "778413414025510FB44EC16F404CE40E1DD1F21C2F9678DF7DEB077C398CECDE"
+  },
+  {
+    "RelativePath": "build/build_st.log",
+    "LastWriteTime": "2026-09-07T14:24:26.0844076+08:00",
+    "Length": 96605,
+    "SHA256": "80D5AD32532B492DBA8424974E3112573872613B26CA53E36C3A58A3B4ED63D1"
+  },
+  {
+    "RelativePath": "build/build_jtag.log",
+    "LastWriteTime": "2026-09-07T17:33:34.5432349+08:00",
+    "Length": 135742,
+    "SHA256": "F65F1B1EE92374FB43957E1B95F53D33674397871140FF068F606BA386C30ABF"
+  },
+  {
+    "RelativePath": "build/build_prj.log",
+    "LastWriteTime": "2026-09-07T13:13:30.6709732+08:00",
+    "Length": 111270,
+    "SHA256": "5F5819A6AAE807A815FC25F40F316ED952769F8C1067498321E30625B9185CA7"
+  },
+  {
+    "RelativePath": "build/selftest_prj/selftest_prj.runs/synth_1/runme.log",
+    "LastWriteTime": "2026-09-07T14:22:08.8973895+08:00",
+    "Length": 46887,
+    "SHA256": "433FB75AEB44932A4167631E4CE9BEA669606CF76F63796841CBA60A569124C6"
+  }
+]
