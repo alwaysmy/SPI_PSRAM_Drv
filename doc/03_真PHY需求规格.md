@@ -53,6 +53,9 @@ module psram_phy #(
 - 读：addr 后插 **6 个 dummy**（EB），DQ 高阻，随后 4 线收 len 字节。
 - 写（QPI）：4 线收发数据；写数据字节数 = txn_len，从 wbyte 流取。
 - 9F：SPI 模式，无地址无 dummy，io1 单线输出 8 字节（MFID+KGD+EID）。
+  > **【2026-10-19 更正】** 本条错误：datasheet（LY68 §12.4 Fig.12 / ESP 图6-7 / APS Fig.12）要求
+  > 9F 后跟 **24bit 地址**才有 ID 输出；只读 **MFID+KGD 2 字节**即可（EID 不读），事务 48 sclk。
+  > 详见 `doc/14_PSRAM读ID失败静态定位_20261019.md`。
 
 ### 1.3 引脚协议（SDR Mode 0）
 - 采样：sclk 上升沿；换数据：sclk 下降沿；字节内 **MSB first**；QPI 每拍 4 bit（高半字节在前）。

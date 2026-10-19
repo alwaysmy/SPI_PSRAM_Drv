@@ -42,6 +42,10 @@ SPI 模式（QE=0）与 QPI 模式（QE=1）：
 | Reset | `h99 | S | Q（须紧跟 `h66） |
 | Set Burst Length | `hC0 | S | Q（线性 512（默认）↔ wrap 32 切换） |
 | Read ID | `h9F | S/S/0/S，33MHz | N/A（读出 MID+EID，无等待周期） |
+> **【2026-10-19 更正】** 9F 频率上限：LY68L6400 = **133MHz**、ESP-PSRAM64H = 133/144MHz、
+> **仅 APS1604M = 33MHz**（datasheet 真值表：LY68 §10.5 第 327 行；33MHz 是 `h03` 的限值）。
+> 9F 帧为 `CMD(8)+24bit 地址+ID 字节流`（MFID/KGD/EID），只读 MFID+KGD 2 字节即可。
+> 详见 `doc/14_PSRAM读ID失败静态定位_20261019.md`。
 
 - `*`：133MHz 为跨页线性突发 @3.0V±10%；**3.3V 时为 109MHz**（APS1604M）；跨页 84MHz； LY68 标称 133MHz（不跨页）/84MHz（跨页）。
 - 等待周期（Wait Cycle）以 **CLK 周期**计，模式寄存器固定，不可配置：SPI Fast Read=8，Quad Read=6（QPI 下 0x0B=4 但限 66MHz）。
@@ -86,6 +90,8 @@ ESP-IDF 底层实现在 `components/esp_psram/esp32/esp_psram_impl_quad.c`（`ps
 
 1. 上电等 tPU≥150μs（时钟保持低）→（可选）`h66/`h99 软复位回 SPI 模式（对未知状态兜底）；
 2. SPI `h9F Read ID：读 MID(1B)+EID(3B)，校验 KGD=0x5D、EID[7:5]=容量（010=64Mbit）；
+   > **【2026-10-19 更正】** 9F 帧 = `CMD(8) + 24bit 地址（任意） + 8 字节 ID`（MFID,KGD,EID[47:0]），
+   > 无 wait cycle；实现可只读前 2 字节（MFID+KGD）。缺地址阶段是导致上板读不到 ID 的根因，见 `doc/14`。
 3. （APS 类）`hB1 写 MR0：设驱动强度/wrap；不写则全默认；
 4. SPI `h35 进 QPI 模式；
 5. QPI 访问：Fast Read Quad `hEB（6 等待周期）/ Write `h38（或 `h02）；

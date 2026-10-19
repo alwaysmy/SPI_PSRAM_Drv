@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PSRAM 读 ID 失败静态定位 — 2026-10-19</title>
+<style>
+  :root{--bg:#0f1419;--card:#1a2129;--fg:#e6edf3;--mute:#8b98a5;--ok:#3fb950;--bad:#f85149;--warn:#d29922;--acc:#58a6ff;}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;padding:28px}
+  h1{font-size:22px;margin:0 0 4px} h2{font-size:16px;margin:28px 0 10px;color:var(--acc)}
+  .sub{color:var(--mute);margin-bottom:18px}
+  .banner{background:linear-gradient(90deg,#1f6feb33,#f8514922);border:1px solid #f8514966;border-radius:10px;padding:14px 18px;margin:16px 0}
+  .banner b{color:#ffb4ad}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid #30363d;border-radius:10px;padding:14px 16px}
+  .card h3{margin:0 0 8px;font-size:14px;color:var(--fg)}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin:6px 0}
+  th,td{border:1px solid #30363d;padding:6px 8px;text-align:left;vertical-align:top}
+  th{background:#21262d;color:var(--mute);font-weight:600}
+  .ok{color:var(--ok);font-weight:700}.bad{color:var(--bad);font-weight:700}.warn{color:var(--warn);font-weight:700}
+  .chain{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:13px}
+  .step{background:#21262d;border:1px solid #30363d;border-radius:8px;padding:6px 10px;max-width:250px}
+  .step.bug{border-color:#f85149;background:#f8514915}
+  .step.ok{border-color:#3fb950;background:#3fb95015}
+  .arrow{color:var(--mute)}
+  .wave{background:#0b1016;border:1px solid #30363d;border-radius:8px;padding:10px;overflow-x:auto}
+  code{background:#21262d;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;font-size:12px}
+  .tree{font-family:Consolas,monospace;font-size:12.5px;white-space:pre-wrap;line-height:1.55;color:#c9d1d9}
+  .tag{display:inline-block;border-radius:99px;padding:1px 8px;font-size:11px;border:1px solid}
+  .tag.fix{color:var(--ok);border-color:#3fb95066}.tag.old{color:var(--bad);border-color:#f8514966}
+  .note{color:var(--mute);font-size:12.5px}
+</style>
+</head>
+<body>
+
+<h1>PSRAM 读不到 ID：静态定位结论</h1>
+<div class="sub">SPI_PSRAM_Drv · XC7A35T 载板 + Bank34 子卡 · 2026-10-19 · 板子未接（纯静态 + 仿真取证）</div>
+
+<div class="banner">
+<b>结论：代码写错了，不是芯片坏。</b> 旧代码的 9F Read ID 帧漏掉 datasheet 要求的 <b>24bit 地址阶段</b>，
+且只发 41 个 SCK——即使芯片/子卡/走线全部正常，<code>idbuf[1]</code> 也永远采不到 KGD=0x5D，init 必然失败。
+另有两个同源缺陷（tCSP≈0、APS 专属 33MHz/3us 约束）同样能造成"全 FF/零驱动"。
+<b>所以 2026-09-08 由 <code>idbuf=FF FF FF FF</code> 推出"子卡物理问题"的结论不成立。</b>
+</div>
+
+<h2>① 为什么仿真全绿、上板必败（根因链）</h2>
+<div class="chain">
+  <div class="step bug">自写模型 bug：9F 命令后直接输出 ID（漏 24bit 地址阶段）</div>
+  <span class="arrow">→</span>
+  <div class="step">正确 RTL + 该模型仿真：采样窗偏 24bit，KGD 读不到 → 仿真失败</div>
+  <span class="arrow">→</span>
+  <div class="step bug">误判为"上游引擎发假地址"（doc/05 U1 结论错误）</div>
+  <span class="arrow">→</span>
+  <div class="step bug">打 no_addr 补丁：RTL 去迁就错误模型</div>
+  <span class="arrow">→</span>
+  <div class="step">仿真重新全绿（模型与 RTL 同源共谋）</div>
+  <span class="arrow">→</span>
+  <div class="step bug">真实芯片要求地址阶段 → 采样窗错位 → 上板 init 必失败</div>
+</div>
+
+<h2>② 9F Read ID 帧：旧 vs 正确（48 SCK）</h2>
+<div class="wave">
+<svg width="980" height="190" viewBox="0 0 980 190" xmlns="http://www.w3.org/2000/svg" font-family="Consolas,monospace" font-size="12">
+  <!-- 旧实现 -->
+  <text x="10" y="22" fill="#f85149" font-weight="bold">旧（错误）：41 SCK = 8 cmd + 24 addr + 9 数据位，跳过地址采样窗错位</text>
+  <line x1="10" y1="46" x2="960" y2="46" stroke="#8b98a5" stroke-width="1"/>
+  <text x="10" y="62" fill="#8b98a5">CE#</text>
+  <line x1="60" y1="55" x2="60" y2="42" stroke="#e6edf3"/><line x1="60" y1="42" x2="900" y2="42" stroke="#e6edf3"/><line x1="900" y1="42" x2="900" y2="55" stroke="#e6edf3"/>
+  <text x="10" y="88" fill="#8b98a5">SCK</text>
+  <path d="M60 80 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8 v-14 h8 v14 h8" stroke="#e6edf3" fill="none" stroke-width="1.2"/>
+  <text x="120" y="112" fill="#f85149">8 cmd(9F)</text>
+  <text x="300" y="112" fill="#8b98a5">24 addr（芯片收地址，不驱动 SO）</text>
+  <text x="700" y="112" fill="#f85149">9 data 位 ← 但采样窗从 SCK8 就开始，错位 24bit</text>
+  <text x="700" y="130" fill="#f85149">idbuf[1] = 浮空值 FF，永远不是 KGD</text>
+  <!-- 正确实现 -->
+  <text x="10" y="158" fill="#3fb950" font-weight="bold">正确（本轮修复）：48 SCK = 8 cmd + 24 addr + 16 data(MFID,KGD)，读由 CE# 拉高终止</text>
+  <line x1="60" y1="182" x2="900" y2="182" stroke="#3fb950" stroke-width="1"/>
+</svg>
+</div>
+<table>
+<tr><th>数据字节</th><th>0</th><th>1</th><th>2..7</th></tr>
+<tr><td>值（LY68/APS）</td><td>0x0D (MFID)</td><td><b>0x5D (KGD=PASS)</b></td><td>EID[47:0]（可只读 2 字节）</td></tr>
+</table>
+
+<h2>③ 决定性证据：9F 四组合矩阵（同一 TB + datasheet 严格模型）</h2>
+<table>
+<tr><th>组合</th><th>core/engine/phy</th><th>仿真模型</th><th>结果</th><th>idbuf 实测</th><th>说明</th></tr>
+<tr><td>all_old</td><td>旧</td><td>旧（9F 无地址）</td><td class="ok">PASS</td><td>KGD=5D</td><td>假绿：模型与 RTL 同一错误约定</td></tr>
+<tr><td>oldRTL_newMDL</td><td>旧</td><td>新（datasheet 严格）</td><td class="bad">FAIL</td><td><code>ff ff ff 0d …</code></td><td>KGD 不可达，第 4 字节才是 MFID</td></tr>
+<tr><td>newRTL_oldMDL</td><td>新</td><td>旧</td><td class="bad">FAIL</td><td><code>22 33 …</code></td><td>只修 RTL 不修模型也不行</td></tr>
+<tr><td>all_new</td><td>新</td><td>新</td><td class="ok">PASS</td><td>KGD=5D</td><td>正确闭环</td></tr>
+</table>
+<div class="note">复跑：<code>TEST_RESULTS/verify_20261019/sim/run_matrix.ps1</code>；日志 <code>sim/matrix_*/</code></div>
+
+<h2>④ 修复后 init 时序实测（引擎 100MHz，init sclk=clk/4）</h2>
+<div class="grid">
+  <div class="card">
+    <table>
+      <tr><th>指标</th><th>实测</th><th>要求</th><th></th></tr>
+      <tr><td>init sclk</td><td>25.00 MHz</td><td>APS 9F ≤33MHz</td><td class="ok">✓</td></tr>
+      <tr><td>tCSP</td><td>10.0 ns</td><td>≥2.5 ns</td><td class="ok">✓</td></tr>
+      <tr><td>tCHD</td><td>60.0 ns</td><td>≥20 ns</td><td class="ok">✓</td></tr>
+      <tr><td>tCPH</td><td>90.0 ns</td><td>≥50 ns</td><td class="ok">✓</td></tr>
+      <tr><td>9F 帧 CS# 低</td><td>1.95 us</td><td>≤3us(APS)/8us</td><td class="ok">✓</td></tr>
+      <tr><td>9F SCK 数</td><td>48</td><td>8+24+16</td><td class="ok">✓</td></tr>
+      <tr><td>idbuf</td><td>0x0D / 0x5D</td><td>KGD=0x5D</td><td class="ok">✓</td></tr>
+    </table>
+    <div class="note">USB3 位流（125MHz 引擎）：init sclk=31.25MHz、9F 帧 1.54us，同样合规。</div>
+  </div>
+  <div class="card">
+    <h3>负例自证（证明 TB 真能抓错）</h3>
+    <table>
+      <tr><th>负例</th><th>预期</th><th>实测</th></tr>
+      <tr><td>删掉 engine 的 tCSP 保护</td><td>TB FAIL</td><td class="bad">6 次 tCSP=0ns → L3-PHY FAIL ✓</td></tr>
+      <tr><td>旧 RTL + 严格模型</td><td>init FAIL</td><td class="bad">idbuf=ff ff ff 0d ✓</td></tr>
+    </table>
+    <h3 style="margin-top:12px">回归</h3>
+    <div>iverilog 7 项（L1/L1_BAD/L2/L3N/L3A/L3PHY/L4）：<span class="ok">7/7 PASS，无编译警告</span></div>
+  </div>
+</div>
+
+<h2>⑤ 载板引脚核对（四重证据，全部正确）</h2>
+<div class="grid">
+  <div class="card">
+    <table>
+      <tr><th>xdc 端口</th><th>BGA ball</th><th>Bank34 pin 名</th><th>CN8 pin</th><th></th></tr>
+      <tr><td>psram_csn</td><td>U7</td><td>IO_L23P_T3_34</td><td>47</td><td class="ok">✓</td></tr>
+      <tr><td>psram_io[0]</td><td>R3</td><td>IO_L14P_T2_SRCC_34</td><td>54</td><td class="ok">✓</td></tr>
+      <tr><td>psram_io[1]</td><td>V6</td><td>IO_L23N_T3_34</td><td>49</td><td class="ok">✓</td></tr>
+      <tr><td>psram_io[2]</td><td>U6</td><td>IO_L20P_T3_34</td><td>53</td><td class="ok">✓</td></tr>
+      <tr><td>psram_io[3]</td><td>T4</td><td>IO_L17P_T2_34</td><td>48</td><td class="ok">✓</td></tr>
+      <tr><td>psram_sclk</td><td>T3</td><td>IO_L17N_T2_34</td><td>50</td><td class="ok">✓</td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h3>其他结论</h3>
+    <ul style="margin:6px 0 0 18px;padding:0">
+      <li>连接器 CN8（80pin BTB），六线不在 CN7</li>
+      <li>Bank34 VCCO = VCC_3V3，LVCMOS33 成立</li>
+      <li>CN8 提供 3.3V（pin 75）给子卡</li>
+      <li>每网仅 2 个焊盘，无第三器件/外部上下拉</li>
+      <li>与 W25Q128/CH32/LED/GT/时钟无冲突</li>
+      <li class="warn">子卡不在载板工程内：CN8↔芯片管脚无法静态验证</li>
+    </ul>
+  </div>
+</div>
+
+<h2>⑥ 修复清单（已提交 8dfcc58）</h2>
+<table>
+<tr><th>#</th><th>缺陷</th><th>修复</th></tr>
+<tr><td>D-01 <span class="tag fix">致命</span></td><td>9F 帧漏 24bit 地址 + 只钟 32 拍</td><td>保留地址阶段，只读 MFID+KGD 2 字节（48 SCK）</td></tr>
+<tr><td>D-02 <span class="tag fix">高</span></td><td>CE# 与首 SCK 同拍（tCSP≈0）</td><td>BUSY 首拍只拉低 CE#，次拍才翻 SCK</td></tr>
+<tr><td>D-03</td><td>每帧多 1 个 SCK</td><td>done 后停钟</td></tr>
+<tr><td>D-04</td><td>APS 9F 33MHz/3us/重试约束</td><td>init 阶段 sclk=clk/4；2 字节 ID；重试前重发 66/99</td></tr>
+<tr><td>D-05</td><td>psram_jtag_top 实际 125MHz 却传 100MHz</td><td>参数改 125（tPU/tCHD/tCPH 达标）</td></tr>
+<tr><td>D-06</td><td>core 9F 重试沿用读长度，66/99 被当读事务</td><td>重试时 o_txn_len=0</td></tr>
+<tr><td>D-07</td><td>psram_top.xdc LED 约束照抄别板（H17/B12）</td><td>改载板实际 U10/K18，led 端口 3→2</td></tr>
+<tr><td>D-08</td><td>仿真模型 9F 无地址 / SPI 地址只收 8bit / F5 / 03-0B</td><td>按三份 datasheet 修正 + 完整性检查</td></tr>
+<tr><td>D-09</td><td>TB：errs_base 太晚、无 tCSP 检查、位宽警告</td><td>分段基线 + TB 级 tCSP + 端口位宽</td></tr>
+</table>
+
+<h2>⑦ 板子接上后的判读树</h2>
+<div class="card"><div class="tree">
+烧 <b>psram_selftest_top</b> 位流（build_selftest.tcl），读 ILA 探针 init_done / dbg_info / dbg_idbuf / tst：
+│
+├─ init_done=1, dbg_info=00, idbuf[1]=0x5D, tst=T_DONE
+│    → <span style="color:#3fb950">代码+硬件链路都正常</span> → 烧 USB3 位流跑 psram_usb_test.py 全速读写
+│
+├─ init_done=0, dbg_info=01, idbuf = ff ff …（芯片无驱动）
+│    → 查子卡：插到位？3.3V 供电？芯片焊装？子卡 pinout（CN8→芯片）
+│
+├─ init_done=0, dbg_info=01, idbuf = 00 00 …（线被拉低/无上拉/驱动冲突）
+│    → 查 DQ 网络、上拉、FPGA 三态配置
+│
+├─ init_done=0, idbuf[0] ∉ {0x0D, 0xEF} → 芯片型号不符（1.8V 型号/非 PSRAM）
+│
+├─ init_done=0, idbuf[1]=0x55 → KGD=FAIL（不良 die）
+│
+└─ init_done=0, tst 不动 → init 未走完，抓 ILA 看 9F 帧 48 SCK 波形
+</div></div>
+
+<div class="note" style="margin-top:26px">
+完整报告：<code>doc/14_PSRAM读ID失败静态定位_20261019.md</code> ·
+证据目录：<code>TEST_RESULTS/verify_20261019/</code>（hw / ds / tb / sim / lead）·
+修复提交：<code>8dfcc58</code>
+</div>
+
+</body>
+</html>
