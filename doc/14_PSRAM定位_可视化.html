@@ -115,7 +115,7 @@
       <tr><td>旧 RTL + 严格模型</td><td>init FAIL</td><td class="bad">idbuf=ff ff ff 0d ✓</td></tr>
     </table>
     <h3 style="margin-top:12px">回归</h3>
-    <div>iverilog 10 项（L1/L1_BAD/L2/L3N/L3A/L3A-ZSTRB/L3PHY/<b>MODEL_SELFTEST</b>/<b>PIN_TIMING</b>/L4）：<span class="ok">10/10 PASS，无编译警告</span></div>
+    <div>iverilog 12 项（L1/L1_BAD/L2/L3N/L3A/L3A-ZSTRB/L3PHY/<b>MODEL_SELFTEST</b>/<b>PIN_TIMING</b>/<b>POWER_ON</b>/<b>USB_BRIDGE</b>/L4）：<span class="ok">12/12 PASS，无编译警告</span></div>
     <div>Vivado 2023.1 xvlog（全部 RTL）：<span class="ok">0 error / 0 warning</span></div>
   </div>
 </div>
@@ -173,7 +173,36 @@
   </div>
 </div>
 
-<h2>⑦ 修复清单（已提交）</h2>
+<h2>⑦ 上电窗 + USB 桥（P0，2026-10-21）</h2>
+<div class="grid">
+  <div class="card">
+    <h3>P0-1 上电→配置窗电平签核（POWER_ON）</h3>
+    <div>真实板上电到配置完成约 <b>130ms</b>，期间 FPGA IO 高阻、<code>xdc</code> 上下拉未生效，PSRAM 只看子卡电阻。datasheet 要求 tPU 窗内 CLK 低 / CE# 高 / SIO 低。</div>
+    <table>
+      <tr><th>假设</th><th>tPU 窗电平</th><th>判定</th></tr>
+      <tr><td>子卡有 CS#上拉 + CLK下拉 + DQ下拉</td><td>高 / 低 / 低（确定）</td><td class="ok">PASS</td></tr>
+      <tr><td>子卡无上下拉（浮空）</td><td>UNKNOWN</td><td class="bad">无法保证</td></tr>
+    </table>
+    <div class="warn">结论：子卡必须 CS# 上拉 / CLK 下拉 / DQ 下拉；xdc 覆盖不了配置窗，上板前用万用表/示波器确认。</div>
+  </div>
+  <div class="card">
+    <h3>P0-2 USB 桥 + PC 主机模型（USB_BRIDGE）</h3>
+    <div>原 <code>tb_l4</code> 的 SIM_NO_USB 把桥激励全绑死，桥从未被真正驱动。本 TB 用 PC 主机模型（wren/full/open、rden/empty/FWFT）驱动桥：</div>
+    <table>
+      <tr><th>用例</th><th>内容</th><th></th></tr>
+      <tr><td>T0/T0b</td><td>init 前写：w_full 反压 → init 后补发并读回</td><td class="ok">✓</td></tr>
+      <tr><td>T1</td><td>写 128 字(512B)→关写→开读→逐字比对</td><td class="ok">✓</td></tr>
+      <tr><td>T2</td><td>尾块非 32B 倍数：关闭时丢弃</td><td class="ok">✓</td></tr>
+      <tr><td>T3</td><td>写关闭排空（2 整块 + 4 字尾）</td><td class="ok">✓</td></tr>
+      <tr><td>T4</td><td>读关闭撤销 + 重开：指针归零</td><td class="ok">✓</td></tr>
+      <tr><td>T5</td><td>写后立即开读（P1 屏障）</td><td class="ok">✓</td></tr>
+    </table>
+    <div><span class="ok">7/7 PASS，model_errs=0</span></div>
+    <div class="note" style="margin-top:6px">Synopsys USB VIP（N:\...\vc-vip_vV-2023.12）是 Linux/VCS 协议层 VIP（UTMI/ULPI/PIPE），本机跑不了且与“用户 FIFO 通道桥”层次不匹配，故用自写 PC 主机模型。</div>
+  </div>
+</div>
+
+<h2>⑧ 修复清单（已提交）</h2>
 <table>
 <tr><th>#</th><th>缺陷</th><th>修复</th></tr>
 <tr><td>D-01 <span class="tag fix">致命</span></td><td>9F 帧漏 24bit 地址 + 只钟 32 拍</td><td>保留地址阶段，只读 MFID+KGD 2 字节（48 SCK）</td></tr>
@@ -191,7 +220,7 @@
 <tr><td>D-14 <span class="tag fix">P0</span></td><td>模型无法独立暴露 datasheet 违规（不建模 tPU、无 tCSP、无 APS 档；与 RTL 同源共谋）</td><td>模型 v1.2/v1.3：tPU/tCSP/tRST/三片档位/总线冲突/tPU-SCK/tCEM 数据风险 + 23 项自检套件（MODEL_SELFTEST）</td></tr>
 </table>
 
-<h2>⑧ 板子接上后的判读树</h2>
+<h2>⑨ 板子接上后的判读树</h2>
 <div class="card"><div class="tree">
 烧 <b>psram_selftest_top</b> 位流（build_selftest.tcl），读 ILA 探针 init_done / dbg_info / dbg_idbuf / tst：
 │
