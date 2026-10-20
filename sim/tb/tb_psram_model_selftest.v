@@ -71,13 +71,21 @@ module tb_psram_model_selftest;
         integer k; begin for (k = 7; k >= 0; k = k - 1) spi_bit(c[k]); end
     endtask
     task spi_addr24(input [23:0] a);
-        integer k; begin for (k = 23; k >= 0; k = k - 1) spi_bit(a[k]); end
+        integer k;
+        begin
+            for (k = 23; k >= 0; k = k - 1) spi_bit(a[k]);
+            tb_oe = 1'b0;                    // 地址结束释放总线，读相位交给从机驱动
+        end
     endtask
     task qpi_cmd(input [7:0] c);
         begin qpi_out(c[7:4]); qpi_out(c[3:0]); end
     endtask
     task qpi_addr24(input [23:0] a);
-        integer k; begin for (k = 5; k >= 0; k = k - 1) qpi_out(a[k*4 +: 4]); end
+        integer k;
+        begin
+            for (k = 5; k >= 0; k = k - 1) qpi_out(a[k*4 +: 4]);
+            tb_oe = 1'b0;                    // 地址结束释放总线
+        end
     endtask
     task force_spi;
         begin
@@ -108,6 +116,12 @@ module tb_psram_model_selftest;
         cs_begin; spi_cmd(8'h66); cs_end;
         check("P1_tPU_command_ignored", (errs_b - eb0) != 0 && (errs_a - ea0) == 0,
               "TPU_US=150 instance flags tPU frame; TPU_US=0 instance does not");
+
+        //================ P1b tPU 期间 SCK 翻转：datasheet 要求 CLK 保持低
+        ea0 = errs_a; eb0 = errs_b;
+        #10 sclk = 1'b1; #10 sclk = 1'b0;
+        check("P1b_tPU_sck_toggle_flagged", ((errs_b - eb0) != 0) && ((errs_a - ea0) == 0),
+              "SCK toggled inside tPU -> flagged by TPU_US=150 instance only");
 
         // 等所有实例过 tPU（B 是 150us）
         #160_000;
@@ -263,6 +277,23 @@ module tb_psram_model_selftest;
         #15 csn = 1'b1; #80;
         check("P13d_APS_9F_50MHz_flagged", (errs_c - ec0) != 0,
               "APS: 9F at 50MHz (>33MHz limit) -> flagged");
+
+        //================ P14 总线冲突：读数据相位主机也在驱动 SO（PHY 方向/三态错误）
+        force_spi; #100;
+        ea0 = errs_a;
+        cs_begin; spi_cmd(8'h9F); spi_addr24(24'h00_0000);
+        tb_oe = 1'b1; tb_out = 4'b0010;          // 主机驱动 io1=1（SO），模型同时输出 MFID bit7=0
+        #10 sclk = 1'b1; #2;                     // 等 tACLK 后冲突成立（io=x）
+        #8 sclk = 1'b0; tb_oe = 1'b0;
+        #20 csn = 1'b1; #80;
+        check("P14_bus_conflict_flagged", (errs_a - ea0) != 0,
+              "host driving SO while slave outputs -> x bus conflict flagged");
+
+        //================ P15 tCEM 超限后置数据可疑标志（内部刷新被阻塞 -> 数据可能丢失）
+        force_spi; #100;
+        csn = 1'b0; #8500 csn = 1'b1; #80;
+        check("P15_tcem_marks_mem_suspect", mdl_a.mem_suspect === 1'b1,
+              "tCEM violation sets mem_suspect (data integrity may be lost)");
 
         force_spi; #100;
         $display("\n==== MODEL-SELFTEST SUMMARY: %0d failing checks ====", errors);

@@ -29,7 +29,15 @@
 //         只在 QPI 模式使用，该路径仅作占位。TACP_NS 延迟块在 sclk 半周期 <6ns（>~83MHz）
 //         时会漏 negedge —— 当前 TB 最高 25MHz、板级 62.5MHz，不触发；做 100MHz+ 仿真需改成
 //         三段式延迟。9F 的"非字节边界终止报错"是项目自定保守规则，非 datasheet 要求。
-//   · 自检套件：sim/tb/tb_psram_model_selftest.v（20 项合法/非法帧用例，回归项 MODEL_SELFTEST）
+//   · 自检套件：sim/tb/tb_psram_model_selftest.v（23 项合法/非法帧用例，回归项 MODEL_SELFTEST）
+// v1.3（2026-10-21）继续补强（都是"上板才能发现、仿真可提前抓"的物理层故障）：
+//   · 总线冲突检测：从机驱动确定值时总线出现 x（主机同线反向驱动 / PHY 方向或三态错误）
+//     -> protocol_errs。上板表现为读数全错或烧 IO，纯看波形很难定位。用 SCK 上升沿采样，
+//     避开三态切换的 delta 瞬态误报。
+//   · tPU 期间 SCK 翻转检查（datasheet：上电初始化窗口 CLK 应保持低）
+//   · tCEM 超限置 mem_suspect：datasheet 明确 CE# 低超限会阻塞内部刷新导致存储失效，
+//     TB 可层次引用该标志（后续读到的数据不可信）
+//   · 内存初始化为 0（未初始化读 x 会与冲突检测混淆）
 // 与真机差异：不建驱动强度/IO 负载/VCC 频率档/内部刷新（对主机透明）
 //
 // 用法：clk 接 sclk；csn/io 直接对接 PHY 引脚；TB 观察 dbg_cmd 流与 protocol_errs。
@@ -62,6 +70,13 @@ module psram_qspi_model #(
 );
 
     reg [7:0] mem [0:MEM_BYTES-1];
+
+    // 内存初始化为 0（未初始化时读未写区域会输出 x，会与"总线冲突"检测混淆）
+    integer mem_init_i;
+    initial begin
+        for (mem_init_i = 0; mem_init_i < MEM_BYTES; mem_init_i = mem_init_i + 1)
+            mem[mem_init_i] = 8'h00;
+    end
 
     reg [3:0] io_out;
     reg [3:0] io_oe;
@@ -144,7 +159,7 @@ module psram_qspi_model #(
     end
 
     //------------------------------------------------------------------ 错误计数（单驱动：分寄存器后相加）
-    assign protocol_errs = perr_csn + perr_main;
+    assign protocol_errs = perr_csn + perr_main + bus_conflict + tpu_clk_err;
 
     //------------------------------------------------------------------ CS# 时序检查（tCEM/tCPH/tCHD）
     realtime cs_fall_t, cs_rise_t, last_rise_t;
@@ -188,9 +203,10 @@ module psram_qspi_model #(
         is_id = 1'b0;
         // tCEM（DEVICE=2 时按 APS 扩展档 3us）
         if ($realtime - cs_fall_t > TCEM_EFF) begin
-            $display("[%0t] MODEL ERROR: CE# low for %0t ns > TCEM %0d ns (tCEM violation)",
+            $display("[%0t] MODEL ERROR: CE# low for %0t ns > TCEM %0d ns (tCEM violation; internal refresh blocked -> data may be lost)",
                      $time, $realtime - cs_fall_t, TCEM_EFF);
             perr_csn <= perr_csn + 1'b1;
+            mem_suspect = 1'b1;              // 后续读可能拿到损坏数据（TB 可层次引用）
         end
         // tCHD：距最后一个 sclk 上升沿
         if (last_rise_t != 0 && (cs_rise_t - last_rise_t) < TCHD_NS) begin
@@ -210,6 +226,37 @@ module psram_qspi_model #(
         if (!csn) last_rise_t = $realtime;
 
     wire [3:0] io_in = io;
+
+    //------------------------------------------------------------------ 独立物理层检查（v1.3，单计数避免 perr_main 多驱动竞争）
+    // 1) 总线冲突：CS# 低时 io 出现 x = 主机与从机同时对同一线反向驱动（IO 方向/三态错误，
+    //    上板会烧 IO 或读数全错；这是 PHY 层最常见、最难靠看波形定位的故障）
+    // 2) tPU 期间 SCK 翻转：datasheet 要求上电初始化窗口内 CLK 保持低
+    // 3) tCEM 超限：CS# 低超过上限会阻塞内部刷新，datasheet 明确"会导致存储失效"
+    reg [7:0] bus_conflict = 8'd0;
+    reg [7:0] tpu_clk_err  = 8'd0;
+    reg       mem_suspect  = 1'b0;         // tCEM 超限后置位（数据可能已损坏；TB 可层次引用）
+
+    always @(posedge clk) begin
+        // 仅在"从机驱动确定值、总线却是 x"时判冲突（排除从机自身输出 x 与三态切换的 delta 瞬态；
+        // 用 SCK 上升沿采样，此时总线已稳定，避免 always@(io) 抓瞬态的误报）
+        if (!csn &&
+            (((io_oe[0] && (io_out[0] !== 1'bx)) && (io[0] === 1'bx)) ||
+             ((io_oe[1] && (io_out[1] !== 1'bx)) && (io[1] === 1'bx)) ||
+             ((io_oe[2] && (io_out[2] !== 1'bx)) && (io[2] === 1'bx)) ||
+             ((io_oe[3] && (io_out[3] !== 1'bx)) && (io[3] === 1'bx)))) begin
+            bus_conflict <= bus_conflict + 8'd1;
+            $display("[%0t] MODEL ERROR: IO bus conflict (x on io, host & slave both driving; csn=%b oe=%b io=%b out=%b)",
+                     $time, csn, io_oe, io, io_out);
+        end
+    end
+
+    always @(posedge clk) begin
+        if ((TPU_US != 0) && ($realtime < TPU_US * 1000.0)) begin
+            tpu_clk_err <= tpu_clk_err + 8'd1;
+            $display("[%0t] MODEL ERROR: SCK toggled during tPU (CLK must stay low until %0d us)",
+                     $time, TPU_US);
+        end
+    end
 
     //------------------------------------------------------------------ 命令解码（由主采样块调用）
     task do_decode_cmd(input [7:0] c);
