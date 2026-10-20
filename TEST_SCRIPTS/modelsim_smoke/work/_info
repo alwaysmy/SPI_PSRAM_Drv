@@ -1,0 +1,95 @@
+m255
+K4
+z2
+!s11f vlog 2020.4 2020.10, Oct 13 2020
+13
+!s112 1.1
+!i10d 8192
+!i10e 25
+!i10f 100
+cModel Technology
+Z0 dD:/MyProjects/2_MyDesigns/6_HDL_Designs/SPI_PSRAM_Drv/TEST_SCRIPTS/modelsim_smoke
+T_opt
+!s110 1792516729
+VXi@JQ>_;13`UL1=Mjlj?`2
+04 8 4 work tb_smoke fast 0
+=1-00f04d0138e4-6ad7a276-174-5080
+o-quiet -auto_acc_if_foreign -work work
+Z1 tCvgOpt 0
+n@_opt
+OL;O;2020.4;71
+vsmoke_dut
+Z2 DXx6 sv_std 3 std 0 22 9oUSJO;AeEaW`l:M@^WG92
+Z3 !s110 1792516719
+!i10b 1
+!s100 YEObZ_=T:9bXhBoF8oY7z2
+Z4 !s11b Dg1SIo80bB@j0V0VzS_@n1
+II:G8`68z`3ff?mJ;1PZzn1
+S1
+R0
+Z5 w1792516708
+Z6 8tb_smoke.sv
+Z7 Ftb_smoke.sv
+!i122 0
+L0 8 3
+Z8 VDg1SIo80bB@j0V0VzS_@n1
+Z9 OL;L;2020.4;71
+r1
+!s85 0
+31
+Z10 !s108 1792516719.000000
+Z11 !s107 tb_smoke.sv|
+Z12 !s90 -sv|tb_smoke.sv|
+!i113 0
+Z13 o-sv -L mtiAvm -L mtiRnm -L mtiOvm -L mtiUvm -L mtiUPF -L infact
+R1
+Ysmoke_if
+R2
+R3
+!i10b 1
+!s100 Ff9TkmQfL]59b0;:GfY3Q2
+R4
+I_0Tek:<;@g5Za[9gPI4Sk0
+S1
+R0
+R5
+R6
+R7
+!i122 0
+L0 2 0
+R8
+R9
+r1
+!s85 0
+31
+R10
+R11
+R12
+!i113 0
+R13
+R1
+vtb_smoke
+R2
+R3
+!i10b 1
+!s100 T1V^_JLg7:8^EZ1LhX87_1
+R4
+IzPTBAeG<;h6Ubk2kWHKRT1
+S1
+R0
+R5
+R6
+R7
+!i122 0
+L0 12 19
+R8
+R9
+r1
+!s85 0
+31
+R10
+R11
+R12
+!i113 0
+R13
+R1

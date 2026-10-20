@@ -34,3 +34,7 @@ TEST_SCRIPTS/**/run_*/
 TEST_SCRIPTS/**/*.vvp
 TEST_SCRIPTS/**/inputs_*/
 TEST_SCRIPTS/**/sources/
+# ModelSim 编译库与仿真输出（PIPE3 VIP-lite 等）
+sim/usb_pipe3/work/
+transcript
+vsim.wlf

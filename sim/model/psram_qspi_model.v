@@ -159,6 +159,10 @@ module psram_qspi_model #(
     end
 
     //------------------------------------------------------------------ 错误计数（单驱动：分寄存器后相加）
+    // 独立物理层检查计数（声明必须在使用之前：iverilog 14 对"先用后声明"直接报错）
+    reg [7:0] bus_conflict = 8'd0;         // 总线冲突（主机与从机同时反向驱动）
+    reg [7:0] tpu_clk_err  = 8'd0;         // tPU 期间 SCK 翻转
+    reg       mem_suspect  = 1'b0;         // tCEM 超限后置位（数据可能已损坏；TB 可层次引用）
     assign protocol_errs = perr_csn + perr_main + bus_conflict + tpu_clk_err;
 
     //------------------------------------------------------------------ CS# 时序检查（tCEM/tCPH/tCHD）
@@ -232,9 +236,7 @@ module psram_qspi_model #(
     //    上板会烧 IO 或读数全错；这是 PHY 层最常见、最难靠看波形定位的故障）
     // 2) tPU 期间 SCK 翻转：datasheet 要求上电初始化窗口内 CLK 保持低
     // 3) tCEM 超限：CS# 低超过上限会阻塞内部刷新，datasheet 明确"会导致存储失效"
-    reg [7:0] bus_conflict = 8'd0;
-    reg [7:0] tpu_clk_err  = 8'd0;
-    reg       mem_suspect  = 1'b0;         // tCEM 超限后置位（数据可能已损坏；TB 可层次引用）
+    // （计数寄存器声明已上移到 protocol_errs 之前）
 
     always @(posedge clk) begin
         // 仅在"从机驱动确定值、总线却是 x"时判冲突（排除从机自身输出 x 与三态切换的 delta 瞬态；
