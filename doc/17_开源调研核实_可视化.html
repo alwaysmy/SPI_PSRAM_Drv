@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>开源调研核实结果 · 2026-11-22</title>
+<style>
+  :root{--bg:#0f1420;--card:#182031;--line:#2b3549;--tx:#e6edf7;--dim:#9aa8bf;--ok:#3ecf8e;--bad:#ff6b6b;--warn:#ffc24b;--acc:#5aa9ff}
+  body{margin:0;background:var(--bg);color:var(--tx);font:14px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;padding:28px 32px}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:var(--dim);margin-bottom:22px}
+  .verdict{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:24px}
+  .vcard{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 18px;min-width:170px}
+  .vcard b{display:block;font-size:20px;margin-bottom:2px}
+  .ok{color:var(--ok)} .bad{color:var(--bad)} .warn{color:var(--warn)}
+  h2{font-size:16px;margin:28px 0 10px;padding-left:9px;border-left:3px solid var(--acc)}
+  table{border-collapse:collapse;width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px;overflow:hidden;margin-bottom:8px}
+  th,td{padding:8px 11px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#1e2739;color:var(--dim);font-weight:600;font-size:12.5px;letter-spacing:.3px}
+  tr:last-child td{border-bottom:none}
+  td.n{white-space:nowrap;color:var(--dim)}
+  .tag{display:inline-block;padding:1px 7px;border-radius:5px;font-size:12px;font-weight:600}
+  .t-fatal{background:#4a1520;color:#ff8f8f}
+  .t-mid{background:#4a3a12;color:#ffd479}
+  .t-low{background:#1d3348;color:#8ec5ff}
+  code{background:#111827;padding:1px 5px;border-radius:4px;font-size:12.5px;color:#9adcff}
+  .note{color:var(--dim);font-size:12.5px;margin:6px 0 0}
+  .fix{color:var(--ok)}
+</style>
+</head>
+<body>
+<h1>《QSPI/SPI（含 QPI）PSRAM 开源 RTL 控制器调研》核实结果</h1>
+<div class="sub">核实手段：GitHub 实时 API + 本机 5 份原厂 datasheet 原文 + <code>ref/EF_PSRAM_CTRL</code> 源码 + 算术重算　·　详细报告：<code>doc/17_开源调研核实报告_20261122.md</code></div>
+
+<div class="verdict">
+  <div class="vcard"><b class="ok">方向正确</b>主结论全部成立</div>
+  <div class="vcard"><b class="ok">11 / 12</b>被引仓库存在（1 已改名）</div>
+  <div class="vcard"><b class="bad">7 处</b>需更正（1 严重）</div>
+  <div class="vcard"><b class="warn">4 条</b>引用域名拼写错误</div>
+</div>
+
+<h2>必须更正的错误</h2>
+<table>
+<tr><th style="width:52px">编号</th><th style="width:74px">严重度</th><th>文档原写法</th><th>核实结果（证据）</th></tr>
+<tr>
+  <td class="n">E1</td><td><span class="tag t-fatal">严重</span></td>
+  <td>表 7：<code>KGD=55h PASS</code>（三家）</td>
+  <td><b class="bad">判据写反</b>。<code>0x55 = FAIL</code>、<code>0x5D = PASS</code>。<br>证据：LY68L6400-1.2 Table 4（<code>'b0101_0101→FAIL</code>, <code>'b0101_1101→PASS</code>）；ESP 手册表 6-1 同。<br><span class="fix">后果：会把坏 die 判为合格。</span></td>
+</tr>
+<tr>
+  <td class="n">E2</td><td><span class="tag t-mid">中</span></td>
+  <td>§3.1：<code>xqpi_cmd 默认 FEh</code></td>
+  <td>实测 <code>8'hF5</code>（<code>EF_PSRAM_CTRL_AHBL.v:203</code>）。FEh 不是任何 PSRAM 的退出 QPI 命令；本文档 §6 自己写的是 F5h，正文自相矛盾。</td>
+</tr>
+<tr>
+  <td class="n">E3</td><td><span class="tag t-mid">中</span></td>
+  <td>表 2：LY68L6400「0Bh / EBh / 02h ≤100MHz」</td>
+  <td>v1.2 命令表为 <b>133MHz</b>（跨页 84MHz）；03h 才是 33MHz。100MHz 是旧 Rev0.4 口径。按 100MHz 约束偏保守不会错，但低估一档。</td>
+</tr>
+<tr>
+  <td class="n">E4</td><td><span class="tag t-mid">中</span></td>
+  <td>§2 硬规则二 / 表 7：「APMemory 与 Lyontek 一致，tCEM = 8µs」</td>
+  <td>LY68=8µs、ESP=8µs ✔；<b class="bad">APS1604M = 3µs（Extended）/ 8µs（Standard）</b>（APS v3.1 AC 表 + 修订记录）。用 8µs 跑 APS Extended 超限 2.67×。</td>
+</tr>
+<tr>
+  <td class="n">E5</td><td><span class="tag t-mid">中</span></td>
+  <td>§4 其二：「QPI EBh 一笔 = 70 SCK / 700ns / ≈45MB/s」</td>
+  <td><b class="bad">两处错</b>：70 SCK 是 SPI(1-1-1) 计数，QPI(4-4-4) 应为 <code>2+6+6+8=22</code> SCK（与本文 §10J 口径冲突）；32bit/700ns = 45.7<b>Mbit</b>/s ≈ 5.7MB/s（单位笔误）。<br><span class="fix">重算：22 SCK@100MHz = 220ns → 18.2MB/s</span>（含 CS# 间隙 15.4MB/s）。结论方向仍成立。</td>
+</tr>
+<tr>
+  <td class="n">E6</td><td><span class="tag t-low">轻</span></td>
+  <td>表 7：页大小「APS 1024B」，只注明 ESP-16H 为 512B</td>
+  <td>APS <b>16Mbit</b> 料为 <b>512B</b>（APS1604M v3.1：<code>Page Size: 512 bytes</code>、<code>A[20:0]</code>、<code>84MHz Linear 512</code>）。本项目候选料号含 APS1604M，<code>PAGE_BYTES</code> 须按「厂家+容量」参数化。</td>
+</tr>
+<tr>
+  <td class="n">E7</td><td><span class="tag t-low">轻</span></td>
+  <td>表 2：APS「9Fh 仅 SPI 态、复位后」</td>
+  <td>漏硬上限：APS 命令表 <code>9F</code> 的 MAX Freq = <b>33MHz</b>，QPI 下 N/A。这正是上板「9F 超频读不到 ID」的坑。</td>
+</tr>
+</table>
+
+<h2>经核实为正确的关键条目</h2>
+<table>
+<tr><th style="width:50%">文档主张</th><th>核实</th></tr>
+<tr><td>EF_PSRAM_CTRL_V2：Apache-2.0 / Verilog / AHBL / 800 cells / 仅 M23LC1024 的 SPI+QPI 仿真 / v1.0.8 2024-11-27</td><td class="ok">✔ 全部正确（README 逐字 + API + release）</td></tr>
+<tr><td>EF 无上电 150µs / 无 66h·99h / 无 C0h wrap / 无 AXI·流式口</td><td class="ok">✔ 本机 RTL 全文检索均无命中</td></tr>
+<tr><td>EF 数据区 0–8MB、0x800000 以上配置区</td><td class="ok">✔ <code>data_cfg=~HADDR[23]</code></td></tr>
+<tr><td>retroSoC/psram：MulanPSL-2.0 / 81 commits / README 各条特性</td><td class="ok">✔ 逐字一致</td></tr>
+<tr><td>haddecks 有 <code>spi_ram.py</code> + <code>spi_ram_dual.py</code>；qqspi 11 commits；qspi_master 191 commits</td><td class="ok">✔ API 全部精确命中</td></tr>
+<tr><td>APS 133@3.0V±10% / 109@3.3V±10% / 84 linear；ESP-PSRAM64 页 1K、跨页 84MHz</td><td class="ok">✔ 原厂手册一致</td></tr>
+<tr><td>算术：84MHz×8µs=672 SCK、41 vs 52MB/s、快≈25%、QPI 2 字节 18 SCK</td><td class="ok">✔ 重算一致（§4 例外见 E5）</td></tr>
+</table>
+
+<h2>带宽重算对比（QPI 4-4-4，32bit 读，100MHz）</h2>
+<table>
+<tr><th>口径</th><th>SCK 构成</th><th>耗时</th><th>有效带宽</th></tr>
+<tr><td>文档 §4 原写法</td><td>8+24+6+32 = <b class="bad">70</b>（其实是 SPI 计数）</td><td>700 ns</td><td><b class="bad">45MB/s</b>（应为 45Mbit/s ≈ 5.7MB/s）</td></tr>
+<tr><td class="ok">正确（QPI 单笔）</td><td>2+6+6+8 = <b>22</b></td><td>220 ns</td><td class="ok">18.2 MB/s</td></tr>
+<tr><td class="ok">正确（含 4 SCK CS# 间隙）</td><td>26</td><td>260 ns</td><td class="ok">15.4 MB/s</td></tr>
+<tr><td class="ok">文档 §10J（大块切片，已复核正确）</td><td>84MHz Linear ≈672 SCK / 133MHz Wrap32 ≈82 SCK</td><td>8 µs / 0.62 µs</td><td class="ok">41 / 52 MB/s</td></tr>
+</table>
+<p class="note">结论：单笔短事务 ≤18MB/s，必须背靠背切片才能逼近线速——文档的方向判断不受影响，受影响的只有被引用的那个 45MB/s 数字。</p>
+
+<h2>次要问题</h2>
+<table>
+<tr><th style="width:70px">编号</th><th>问题</th></tr>
+<tr><td class="n">M1</td><td>4 条引用域名拼写错误（<code>github.co.uk</code> / <code>gitgub.com</code> / <code>guthub.com</code> / <code>github.org</code>）→ 已改回 github.com</td></tr>
+<tr><td class="n">M2</td><td>「api.github.com 被拦截」前提过期——本次全部经 API 核实成功</td></tr>
+<tr><td class="n">M3</td><td><code>EF_PSRAM_CTRL_V2</code> 已改名 <code>EF_PSRAM_CTRL</code>（旧名 301 跳转仍可用）；<code>OLD-DONT-USE</code> 确认 404</td></tr>
+<tr><td class="n">M4</td><td><code>lio_qspi_axil</code> 的 License 已核实为 <b>MIT</b>（文档标未核实）</td></tr>
+<tr><td class="n">M5</td><td>qqspi star 数 14→16（会变，建议不写死）；haddecks 仓库最后 push 2019-11，与「2022 起」说法不符</td></tr>
+<tr><td class="n">M6</td><td>「QPI 2 字节≈9 字节/µs」应为 11.1 MB/s（18 SCK 计数正确）</td></tr>
+<tr><td class="n">M7</td><td>ESP-PSRAM64（144MHz）与 64H（133MHz）未区分；APS tCPH=18ns（LY68/ESP 为 50ns）三家不同，表 7 写"同左"不准确</td></tr>
+</table>
+
+<h2>对本项目的直接影响</h2>
+<table>
+<tr><th>参数</th><th>调研文档口径</th><th>本项目实际（已由模型自检覆盖）</th></tr>
+<tr><td><code>PAGE_BYTES</code></td><td>1024</td><td>LY68/ESP-64H = 1024；<b>APS1604M = 512</b></td></tr>
+<tr><td><code>TCEM_US</code></td><td>8（全局）</td><td>LY68/ESP = 8；<b>APS Extended = 3</b></td></tr>
+<tr><td>9F 频率上限</td><td>未给</td><td>LY68/ESP = 133（64 为 144）；<b>APS = 33</b></td></tr>
+<tr><td>KGD 判据</td><td class="bad">55h PASS（错）</td><td class="ok">5Dh PASS / 55h FAIL</td></tr>
+</table>
+<p class="note">四条与本项目 <code>doc/14</code> 和 <code>tb_psram_model_selftest</code>（P13）已核实的参数一致；若直接采纳调研文档，会与现有验证结论冲突。</p>
+</body>
+</html>
