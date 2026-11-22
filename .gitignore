@@ -26,6 +26,15 @@ FPGA_QSPI_PSRAM_Demo/FPGA_SPI_PSRAM/FPGA_SPI_PSRAM.sim/
 FPGA_QSPI_PSRAM_Demo/FPGA_SPI_PSRAM/FPGA_SPI_PSRAM.srcs/sources_1/imports/core/xillyusb_core.edf
 ref/*/.git/
 ref/*/.cache/
+# 参考工程 clone（vendor 第三方源码，仅本地对照，不入库）
+ref/Async-FIFO-Design-Notes/
+ref/psram/
+ref/lio_qspi_axil/
+ref/haddecks/
+ref/axi-qspi/
+ref/flex_qspi/
+ref/qspi_master/
+ref/tang-nano-psram/
 syn/scripts/.Xil/
 syn/scripts/.gen/
 syn/scripts/.srcs/
