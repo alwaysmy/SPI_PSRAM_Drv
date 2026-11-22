@@ -50,91 +50,71 @@ module psram_usb_bridge #(
     // rd_len is supplied by the top-level mux, not a bridge output.
     assign r_eof  = 1'b0;
 
-    //================================================================-- 写路径：8 字累积 -> 32B burst
-    reg [31:0]  wacc [0:7];
-    reg [2:0]   wcnt;
-    reg         wissue;
+    //================================================================-- 写路径：16 字环形 FIFO -> 32B burst
+    // [O1] 重构：wacc+skid 两级组装在 IP FIFO 全空冲击（PC ~1GB/s、组流零间隙）下
+    // 2 深 skid 不足（板上 16MB 实测 50% burst 交替内容错）。改为 16 字真 FIFO：
+    //   · 入队无门控（物理满才拒）——IP 的 full 视角滞后在途 2 字由阈值裕量吸收
+    //   · w_full = occ>=14（留 2 字吸收 IP 滞后在途）
+    //   · 攒满 8 字即推 32B burst（8 拍，每拍弹一字）
+    reg [31:0]  wfifo [0:31];
+    reg [5:0]   whead, wtail;              // 6 位自由跑，模 64 差即占用
+    wire [5:0]  wocc = whead - wtail;      // 0..32
+    reg         pushing;                   // burst 推送中
+    reg [2:0]   pbcnt;                     // 本 burst 已握手拍数
     reg [23:0]  wptr;
-    reg [2:0]   wsend;
-    reg [1:0]   wopen_d;
     reg         wrestart;
-    reg         wissue_d;                  // wissue 拖 1 拍：堵"末拍接受->wfill_done->wbuf_full 置位"的空窗
-    reg [31:0]  wskid0, wskid1;            // [P10b] 2 字暂存：IP full 采样滞后 1 拍 + 呈现节拍，
-    reg [1:0]   wskid_n;                    // 推块期间最多 2 个字漏网（板上实测），1 深装不下第 2 个
+    reg         wissue_d;                  // 末拍接受->core wbuf_full 置位的 1 拍空窗屏蔽
 
-    // [P10] w_full=wissue 有拒收窗口：桥在 wcnt==7 那拍升 wissue（非阻塞），主机在该拍采样
-    // full 仍为 0、下一拍呈现第 9 字——旧代码在 wissue 分支丢弃它（每 burst 边界丢 1 字，
-    // 且 wacc[0] 从此不再被覆盖=stale）。改为发送期间到达的字一律暂存，推块尾并入下一组首字。
-    assign w_full = wissue || (wskid_n != 2'd0);   // 发送中或持有暂存字即拒收
+    assign w_full = pushing || (wocc >= 6'd24);  // [O1fix-ip] 推块期间也拉 full：仅阈值式背压时 IP 连续 DMA 大流量会挂 stream（板上 8MB 冲击 wren 归零实锤）；推块节拍与主线版（wissue 期 full=1）一致
     // 写→读顺序屏障（P1）：任何写未提交到芯片前，禁止读预取发起。
-    // wr_busy=core wbuf_full，S_WDONE（QSPI 写完成+tCPH 守卫）才清零；关闭后的尾部
-    // 部分块下一拍即被丢弃，wissue_d 覆盖提交登记的 1 拍空窗。
-    wire write_pending = wissue || wissue_d || wr_busy || (wcnt != 3'd0) || (wskid_n != 2'd0);
-    wire wlast = wissue && wr_ready && (wsend == 3'd7);   // [P10b] 推块结束拍（并入分支专用）
+    wire write_pending = pushing || wissue_d || wr_busy || (wocc != 6'd0);
 
     always @(posedge bus_clk or negedge rst_n) begin
         if (!rst_n) begin
-            wcnt <= 3'd0; wissue <= 1'b0; wptr <= 24'd0; wsend <= 3'd0;
-            wopen_d <= 2'b00;
-            wrestart <= 1'b0;
-            wissue_d <= 1'b0;
-            wskid0 <= 32'd0; wskid1 <= 32'd0; wskid_n <= 2'd0;
+            whead <= 6'd0; wtail <= 6'd0; pushing <= 1'b0; pbcnt <= 3'd0;
+            wptr <= 24'd0; wrestart <= 1'b0; wissue_d <= 1'b0;
             wr_valid <= 1'b0; wr_addr <= 24'd0; wr_data <= 32'd0;
         end else begin
-            wopen_d <= {wopen_d[0], w_open};
-            wissue_d <= wissue;
+            wissue_d <= pushing;
+            // 入队：物理未满即收（IP 滞后在途由 full 阈值裕量保证不溢出）
+            if (w_wren && w_open && wocc != 6'd32) begin
+                wfifo[whead[4:0]] <= w_data;
+                whead <= whead + 6'd1;
+            end
             if (!w_open) wrestart <= 1'b1;
-            if (!wissue && !w_open) begin            // 仅未满整块的尾部可以丢弃
-                wcnt     <= 3'd0;
-                wissue   <= 1'b0;
-                wr_valid <= 1'b0;
-                wskid_n  <= 2'd0;
+            // [O1fix-close2] 清零由 wrestart 驱动（不再依赖 !w_open）：close 后 FIFO 成组
+            // 数据排空期间 wptr 保持递增；排空完成（wocc<8 且无在推）即清零并撤销 wrestart。
+            // 若 reopen 先到也不受影响——wrestart 残留至清零完成，保证重开首组地址为 0。
+            if (!pushing && wrestart && wocc < 6'd8) begin
+                whead    <= 6'd0;
+                wtail    <= 6'd0;
                 wptr     <= 24'd0;
-            end else if (wissue) begin
-                //------------------------------------------------ 向 core 推 32B burst（8 拍）
+                wrestart <= 1'b0;
+            end else if (!pushing && wocc >= 6'd8) begin
+                // 发起 32B burst：首字 + addr
+                wr_addr  <= wptr;
+                wr_valid <= 1'b1;
+                wr_data  <= wfifo[wtail[4:0]];
+                wtail    <= wtail + 6'd1;
+                pbcnt    <= 3'd0;          // [O1fix] 从 0 起数：完成拍恰为第 8 次握手
+                pushing  <= 1'b1;
+            end else if (pushing) begin
                 if (wr_ready) begin
-                    if (wsend == 3'd7) begin
+                    if (pbcnt == 3'd7) begin
+                        // [O1fix-close] 排空期间 wptr 必须保持递增：close 后 FIFO 里的
+                        // 后续成组数据仍要按原地址序列写（旧逻辑此刻归零 -> 后续组全写
+                        // addr0 覆盖首组，集成 TB 135 笔引擎事务最后一笔 addr=0 实锤）。
+                        // 归零仅由下方"FIFO<8 清空"分支执行（此时无成组数据残留）。
+                        wptr     <= wptr + 24'd32;
                         wr_valid <= 1'b0;
-                        wissue   <= 1'b0;
-                        // [P10b] 暂存字 + 结束拍当拍到达的字（wlast，与捕获分支互斥）一并按序并入
-                        case ({wskid_n, w_wren & w_open})
-                            3'b000: wcnt <= 3'd0;
-                            3'b001: begin wacc[0] <= w_data;                            wcnt <= 3'd1; end
-                            3'b010: begin wacc[0] <= wskid0;                            wcnt <= 3'd1; end
-                            3'b011: begin wacc[0] <= wskid0; wacc[1] <= w_data;         wcnt <= 3'd2; end
-                            3'b100: begin wacc[0] <= wskid0; wacc[1] <= wskid1;         wcnt <= 3'd2; end
-                            default:begin wacc[0] <= wskid0; wacc[1] <= wskid1;
-                                          wacc[2] <= w_data;                            wcnt <= 3'd3; end
-                        endcase
-                        wskid_n  <= 2'd0;
-                        wptr     <= (wrestart || !w_open) ? 24'd0 : wptr + 24'd32;
-                        wrestart <= 1'b0;
+                        pushing  <= 1'b0;
+                        pbcnt    <= 3'd0;
                     end else begin
-                        wsend   <= wsend + 1'b1;
-                        wr_data <= wacc[wsend + 1'b1];
+                        pbcnt    <= pbcnt + 3'd1;
+                        wr_data  <= wfifo[wtail[4:0]];
+                        wtail    <= wtail + 6'd1;
                     end
                 end
-            end else if (w_wren && w_open && wskid_n == 2'd0) begin
-                wrestart <= 1'b0;
-                wacc[wcnt] <= w_data;
-                if (wcnt == 3'd7) begin
-                    // 第 8 字收齐 -> 发起 32B burst（首拍 {addr,len,word0}）
-                    wr_addr  <= wptr;
-                    wr_valid <= 1'b1;
-                    wr_data  <= wacc[0];
-                    wsend    <= 3'd0;
-                    wissue   <= 1'b1;
-                end else
-                    wcnt <= wcnt + 1'b1;
-            end
-            // [P10b] 发送期间到达的字（full 滞后漏网）进 2 字队列；结束拍（wlast）由并入
-            // 分支统一处理，避免 wskid_n 双驱动——与捕获分支互斥
-            if (wissue && w_wren && w_open && wskid_n != 2'd2 && !wlast) begin
-                case (wskid_n)
-                    2'd0: wskid0 <= w_data;
-                    2'd1: wskid1 <= w_data;
-                endcase
-                wskid_n <= wskid_n + 2'd1;
             end
         end
     end
@@ -142,8 +122,8 @@ module psram_usb_bridge #(
     //================================================================-- 读路径：读前取 -> 32 字缓冲 -> PC（FWFT）
     reg [31:0] rbuf [0:31];
     reg [5:0]  rwc, rrc;
-    reg        rinflight;                  // 读事务已登记（含在途回流）
-    reg [2:0]  rinflight_beats;            // 32B burst 的 8 个 32bit 返回拍
+    reg [1:0]  rflight;                    // [O2] 在飞读事务数（0..2，outstanding 预取）
+    reg [2:0]  rinflight_beats;            // 当前回流事务的 8 个 32bit 返回拍
     reg [23:0] rptr;
     reg [1:0]  ropen_d;
     reg        raccepted;
@@ -163,7 +143,7 @@ module psram_usb_bridge #(
 
     always @(posedge bus_clk or negedge rst_n) begin
         if (!rst_n) begin
-            rwc <= 6'd0; rrc <= 6'd0; rinflight <= 1'b0; rptr <= 24'd0;
+            rwc <= 6'd0; rrc <= 6'd0; rflight <= 2'd0; rptr <= 24'd0;
             ropen_d <= 2'b00;
             rd_req <= 1'b0; rd_addr <= 24'd0;
             rinflight_beats <= 3'd0;
@@ -181,10 +161,10 @@ module psram_usb_bridge #(
                     rptr <= 24'd0;
             end else begin
                 //------------------------------------------------ 发起读前取（仅通道 open；缓冲 <=16 字且无在飞；写屏障清后）
-                if (r_open && !rinflight && !write_pending && rbuf_occ <= 6'd16) begin
+                if (r_open && rflight != 2'd2 && !write_pending && rbuf_occ <= 6'd24) begin
                     rd_addr <= rptr;
                     rd_req  <= 1'b1;
-                    rinflight <= 1'b1;
+                    rflight <= rflight + 2'd1;
                     rinflight_beats <= 3'd0;
                     raccepted <= 1'b0;
                     rdiscard <= 1'b0;
@@ -194,23 +174,23 @@ module psram_usb_bridge #(
                 if (rden_d && occ6 != 6'd0)
                     rrc <= rrc + 1'b1;
             end
-            if (rd_accept && rinflight) begin
+            if (rd_accept && rd_req) begin
                 rd_req <= 1'b0;
                 raccepted <= 1'b1;
             end
             // rd_accept is registered: after withdrawing req, retain one cycle
             // for an acceptance generated on the same edge as channel close.
-            if (rinflight && (rdiscard || !r_open) && !rd_req &&
-                !raccepted && !rd_accept) rinflight <= 1'b0;
+            if (rflight != 2'd0 && (rdiscard || !r_open) && !rd_req &&
+                !raccepted && !rd_accept) rflight <= rflight - 2'd1;   // 未接受的在飞撤销
             // Accepted transfers must drain even while closed or reopened.
-            if (rinflight && rd_valid && rd_ready) begin
+            if (rflight != 2'd0 && rd_valid && rd_ready) begin
                 if (r_open && !rdiscard) begin
                     rbuf[rwc[4:0]] <= rd_data;
                     rwc <= rwc + 1'b1;
                 end
                 rinflight_beats <= rinflight_beats + 1'b1;
                 if (rinflight_beats == 3'd7) begin
-                    rinflight <= 1'b0;
+                    rflight <= rflight - 2'd1;          // 一笔回流完成
                     raccepted <= 1'b0;
                     rptr <= (rdiscard || !r_open) ? 24'd0 : rptr + 24'd32;
                 end

@@ -211,11 +211,11 @@ module tb_board_ip_model;
         //---------------- T3.5: 死锁现场 dump（racc 停在 16 时）
         repeat (2500) @(negedge clock);   // 20us 无新需求窗口
         $display("[DUMP] rinflight=%b rwc=%0d rrc=%0d rden_d=%b raccepted=%b rdiscard=%b",
-                 dut.u_bridge.rinflight, dut.u_bridge.rwc, dut.u_bridge.rrc,
+                 dut.u_bridge.rflight[0], dut.u_bridge.rwc, dut.u_bridge.rrc,
                  dut.u_bridge.rden_d, dut.u_bridge.raccepted, dut.u_bridge.rdiscard);
         $display("[DUMP] write_pending 分量: wissue=%b wissue_d=%b wr_busy=%b wcnt=%0d wskid_n=%0d",
-                 dut.u_bridge.wissue, dut.u_bridge.wissue_d, dut.u_bridge.wr_busy,
-                 dut.u_bridge.wcnt, dut.u_bridge.wskid_n);
+                 dut.u_bridge.pushing, dut.u_bridge.wissue_d, dut.u_bridge.wr_busy,
+                 dut.u_bridge.wocc[2:0], dut.u_bridge.wocc);
         $display("[DUMP] core: state=%0d wbuf_full=%b rpend=%b drain_busy=%b rd_req(core进)=%b",
                  dut.u_native.u_core.state, dut.u_native.u_core.wbuf_full,
                  dut.u_native.u_core.rpend, dut.u_native.u_core.drain_busy, dut.rd_req);
@@ -235,7 +235,7 @@ module tb_board_ip_model;
             begin
                 repeat (25000) @(negedge clock);   // 200us
                 $display("[T4] TIMEOUT: rxc=%0d racc=%0d->%0d rinflight=%b rwc=%0d rrc=%0d rden_d=%b wbuf_full=%b core.state=%0d",
-                         rxc, t0racc, racc_events, dut.u_bridge.rinflight,
+                         rxc, t0racc, racc_events, dut.u_bridge.rflight[0],
                          dut.u_bridge.rwc, dut.u_bridge.rrc, dut.u_bridge.rden_d,
                          dut.u_native.u_core.wbuf_full, dut.u_native.u_core.state);
             end

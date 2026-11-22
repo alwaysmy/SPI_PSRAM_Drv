@@ -310,7 +310,7 @@ module psram_top #(
         if (rd_valid && rd_ready)                cnt_rdv   <= cnt_rdv   + 1;
         if (rd_accept)                           cnt_racc  <= cnt_racc  + 1;
         if (wptr_step)                           cnt_bd    <= cnt_bd    + 1;
-        if (u_bridge.wissue && !wr_ready)        cnt_stall <= cnt_stall + 1;
+        if (u_bridge.pushing && !wr_ready)         cnt_stall <= cnt_stall + 1;
         wptr_q <= u_bridge.wptr;
         // 请求-应答状态机
         if (d8_wren && !d8_pend) begin
@@ -333,8 +333,8 @@ module psram_top #(
             8'h11: d8_rdata = u_bridge.wptr[15:8];
             8'h12: d8_rdata = u_bridge.wptr[23:16];
             8'h13: d8_rdata = 8'd0;
-            8'h14: d8_rdata = {1'b0, u_bridge.wcnt, u_bridge.wsend};
-            8'h15: d8_rdata = {5'b0, u_bridge.wskid_n, u_bridge.wissue, u_bridge.wrestart};
+            8'h14: d8_rdata = {2'b0, u_bridge.wocc};          // [O1] FIFO 占用
+            8'h15: d8_rdata = {5'b0, u_bridge.pushing, u_bridge.wrestart};
             8'h16: d8_rdata = {6'b0, u_native.u_core.wr_full, u_native.u_core.rd_busy};
             8'h17: d8_rdata = u_native.u_core.state;          // core FSM（S_WSEND=12 S_WDONE=13）
             8'h20: d8_rdata = u_bridge.rptr[7:0];
@@ -343,7 +343,7 @@ module psram_top #(
             8'h23: d8_rdata = 8'd0;
             8'h24: d8_rdata = {2'b0, u_bridge.rwc};
             8'h25: d8_rdata = {2'b0, u_bridge.rrc};
-            8'h26: d8_rdata = {5'b0, u_bridge.rden_d, u_bridge.rinflight, u_bridge.rdiscard};
+            8'h26: d8_rdata = {5'b0, u_bridge.rden_d, u_bridge.rflight[0], u_bridge.rdiscard};
             8'h30: d8_rdata = cnt_wren[7:0];
             8'h31: d8_rdata = cnt_wren[15:8];
             8'h32: d8_rdata = cnt_wren[23:16];
@@ -389,13 +389,11 @@ module psram_top #(
 `ifndef SIM_NO_USB
     wire        clk_ila;
     BUFG u_bufg_ila (.I(bus_clk), .O(clk_ila));
-    // 桥写通道调试探针（[P10] 丢字排查）：主机握手 + 桥内部状态全录
-    wire [2:0]  dbg_wcnt   = u_bridge.wcnt;
-    wire [2:0]  dbg_wsend  = u_bridge.wsend;
-    wire        dbg_wissue = u_bridge.wissue;
-    wire        dbg_wskidv = (u_bridge.wskid_n != 2'd0);   // [P10b] 2 深队列非空
+    // 桥写通道调试探针（[O1] 适配 FIFO 重构后的信号名）
+    wire [5:0]  dbg_wocc   = u_bridge.wocc;
+    wire        dbg_wissue = u_bridge.pushing;
     wire [7:0]  dbg_wptr   = u_bridge.wptr[7:0];
-    wire [6:0]  dbg_wbus   = {u_w_open, u_w_wren, bw_wr_valid, wr_ready, bridge_w_full, dbg_wskidv, dbg_wissue};
+    wire [6:0]  dbg_wbus   = {u_w_open, u_w_wren, bw_wr_valid, wr_ready, bridge_w_full, dbg_wocc[0], dbg_wissue};
     wire [6:0]  dbg_rbus   = {u_r_open, u_r_rden, r_empty, bw_rd_req, rd_accept, rd_valid, rd_ready};
     ila_0 u_ila (
         .clk    (clk_ila),

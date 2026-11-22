@@ -33,7 +33,7 @@ always @(posedge clk) begin
   stalled_word = wr_data;
   if(wr_valid && wr_ready) begin
    if(wr_data !== (32'hA0000000+accepted_count)) $fatal(1,"write order index=%0d actual=%h",accepted_count,wr_data);
-   if(wr_addr !== ((accepted_count/8)*32)) $fatal(1,"write address mismatch");
+   if(wr_addr !== ((accepted_count/8)*32)) begin $display("[DBG] acc=%0d wr_addr=%0d exp=%0d wocc=%0d", accepted_count, wr_addr, (accepted_count/8)*32, dut.wocc); $fatal(1,"write address mismatch"); end
    accepted_count=accepted_count+1;
    if(accepted_count%8==0) begin wr_busy=1; busy_timer=0; end
   end
@@ -64,7 +64,7 @@ initial begin
    @(posedge clk);#1;
    if(dut.rwc!==(burst_index*8+beat_index))$fatal(1,"counted unaccepted return");
    @(negedge clk);rd_ready=1;@(posedge clk);#1;
-   if(beat_index<7 && !dut.rinflight)$fatal(1,"read finished before eighth word");
+   if(beat_index<7 && !dut.rflight)$fatal(1,"read finished before eighth word");
    if(beat_index==3 && dut.rptr!==(burst_index*32))$fatal(1,"pointer advanced at four words");
    @(negedge clk);rd_valid=0;
   end
@@ -90,7 +90,7 @@ initial begin
  $display("PASS READ three_bursts words=%0d full_eight_word_accounting_handshake_and_random_consumer",received_count);
  reset_dut();r_open=1;wait(rd_req);@(negedge clk);r_open=0;
  repeat(3)@(posedge clk);#1;
- if(rd_req!==0 || dut.rinflight!==0)$fatal(1,"pending request not cancelled");
+ if(rd_req!==0 || dut.rflight!==2'd0)$fatal(1,"pending request not cancelled");
  @(negedge clk);r_open=1;@(posedge clk);#1;
  if(!rd_req || rd_addr!==0)$fatal(1,"reopen did not restart at zero");
  $display("PASS CLOSE pending_unaccepted_cancelled_reopen_zero");
