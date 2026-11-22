@@ -30,7 +30,7 @@ add_files -norecurse -fileset [get_filesets sources_1] $srcs
 #------------------------------------------------------------------ ILA IP
 file mkdir [file normalize $PRJ_PATH/ip_ila]
 create_ip -name ila -vendor xilinx.com -library ip -module_name ila_0 -dir [file normalize $PRJ_PATH/ip_ila]
-set_property -dict [list CONFIG.C_NUM_OF_PROBES {3} CONFIG.C_DATA_DEPTH {4096} CONFIG.C_PROBE0_WIDTH {1} CONFIG.C_PROBE1_WIDTH {8} CONFIG.C_PROBE2_WIDTH {3}] [get_ips ila_0]
+set_property -dict [list CONFIG.C_NUM_OF_PROBES {6} CONFIG.C_DATA_DEPTH {4096} CONFIG.C_PROBE0_WIDTH {7} CONFIG.C_PROBE1_WIDTH {32} CONFIG.C_PROBE2_WIDTH {14} CONFIG.C_PROBE3_WIDTH {7} CONFIG.C_PROBE4_WIDTH {3} CONFIG.C_PROBE5_WIDTH {8}] [get_ips ila_0]
 
 #------------------------------------------------------------------ XDC
 add_files -fileset [get_filesets constrs_1] -norecurse [file normalize $PRJ_DIR/syn/xdc/psram_top.xdc]

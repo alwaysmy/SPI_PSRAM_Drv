@@ -17,7 +17,15 @@ CHUNK = 4096
 def open_dev(path, write):
     flags = os.O_WRONLY if write else os.O_RDONLY
     if hasattr(os, "O_BINARY"): flags |= os.O_BINARY
-    return os.open(path, flags)
+    # xillyusb 驱动在枚举/位流切换后有瞬态（ENOENT/EINVAL），带退避重试
+    last = None
+    for i in range(10):
+        try:
+            return os.open(path, flags)
+        except OSError as e:
+            last = e
+            time.sleep(0.3 * (i + 1))
+    raise last
 
 def make_pattern(size, salt):
     """与位置相关的确定性图样"""

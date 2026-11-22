@@ -71,14 +71,20 @@ initial begin
  end
  if(dut.rwc!==24 || dut.rptr!==96)$fatal(1,"read burst accounting incorrect");
  received_count=0;
- while(received_count<24) begin
-  @(negedge clk);r_rden=($random(random_seed)&3)!=0;
-  @(posedge clk);
-  if(r_rden && !r_empty)begin
-   if(r_data!==(32'hC0000000+received_count))$fatal(1,"read data order index=%0d",received_count);
-   received_count=received_count+1;
+ // [P11] 主机模型改为真实 IP 语义：拍 N 发 rden，拍 N+1 才采样 r_data
+ begin : ip_consumer
+  reg sampling;
+  sampling=0;
+  while(received_count<24) begin
+   @(negedge clk);r_rden=($random(random_seed)&3)!=0;
+   @(posedge clk);
+   if(sampling)begin
+    if(r_data!==(32'hC0000000+received_count))$fatal(1,"read data order index=%0d",received_count);
+    received_count=received_count+1;
+   end
+   sampling<=r_rden&&!r_empty;
+   #1;
   end
-  #1;
  end
  @(negedge clk);r_rden=0;
  $display("PASS READ three_bursts words=%0d full_eight_word_accounting_handshake_and_random_consumer",received_count);

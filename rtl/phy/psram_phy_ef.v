@@ -18,7 +18,9 @@
 module psram_phy_ef #(
     parameter integer DATA_BYTES  = 32,         // 与引擎一致
     parameter integer CLK_FREQ_MHZ = 100,       // 引擎时钟（tCEM 换算）
-    parameter integer TCEM_US      = 8          // datasheet 标准档 8us
+    parameter integer TCEM_US      = 8,         // datasheet 标准档 8us
+    parameter integer FORCE_SLOW  = 0           // [调试] QPI 数据段也用 clk/4：板上 62.5MHz
+                                                // QPI 采样失败时降速闭环（31.25MHz@125M 引擎）
 )(
     input  wire               clk,
     input  wire               rst_n,
@@ -59,7 +61,7 @@ module psram_phy_ef #(
     always @(posedge clk or negedge rst_n)
         if (!rst_n)     init_phase <= 1'b1;
         else if (qpi_mode) init_phase <= 1'b0;   // 35 完成后 core 置 qpi_mode=1
-    wire [1:0] eng_sck_div = init_phase ? 2'd1 : 2'd0;
+    wire [1:0] eng_sck_div = (init_phase || FORCE_SLOW != 0) ? 2'd1 : 2'd0;
 
     //------------------------------------------------------------------ 引擎例化 + IO 层
     wire               e_done, e_sck, e_ce_n;

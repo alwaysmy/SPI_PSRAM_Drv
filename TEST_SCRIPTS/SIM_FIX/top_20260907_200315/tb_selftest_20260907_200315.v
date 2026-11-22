@@ -8,7 +8,7 @@ module tb_selftest;
   wire [7:0] errors;
   integer writes=0,reads=0,returned=0;
   psram_selftest_top dut(.sys_clk(clock),.psram_csn(csn),.psram_sclk(sclk),.psram_io(io),.led(led));
-  psram_qspi_model #(.MEM_BYTES(4096),.VERBOSE(0)) memory_model(
+  psram_qspi_model #(.MEM_BYTES(4096),.VERBOSE(0),.TPU_US(1)) memory_model(
     .csn(csn),.clk(sclk),.io(io),.dbg_cmd(),.dbg_cmd_valid(),.protocol_errs(errors));
   always @(posedge clock) if(dut.rst_n) begin
     if(dut.wr_valid && dut.wr_ready) writes=writes+1;

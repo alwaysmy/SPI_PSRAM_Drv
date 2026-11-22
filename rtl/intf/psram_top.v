@@ -14,7 +14,8 @@
 
 module psram_top #(
     parameter integer INIT_US    = 150,          // tPU（上电等待）
-    parameter [19:0] POR_CYCLES  = 20'd1000000   // 内部 POR 计数（仿真调小）
+    parameter [19:0] POR_CYCLES  = 20'd1000000,  // 内部 POR 计数（仿真调小）
+    parameter integer FORCE_SLOW = 1             // [调试] PHY QPI 数据段 clk/4（31.25MHz sclk 闭环）
 )(
     input  wire        sys_clk,       // 50MHz（E15）——仅仿真分支用作 bus_clk；综合分支不用
 
@@ -43,6 +44,12 @@ module psram_top #(
     wire [31:0] r_data;
     wire        u_w_open, u_r_open;
 
+    //------------------------------------------------------------------ 8bit 调试通道（write_8 发地址 / read_8 回寄存器值）
+    wire        d8_wren, d8_wopen, d8_rden, d8_ropen;
+    wire [7:0]  d8_wdata;
+    reg  [7:0]  d8_rdata;
+    wire        d8_full, d8_empty;
+
 `ifdef SIM_NO_USB
     //------------------------------------------------------------------ 仿真：bus_clk = sys_clk
     wire bus_clk = sys_clk;
@@ -62,14 +69,14 @@ module psram_top #(
         .user_w_write_32_full (w_full),
         .user_w_write_32_open (u_w_open),
         // 其余通道按"不使用"绑死：写通道永远满、读通道永远空
-        .user_w_write_8_wren  (), .user_w_write_8_data (), .user_w_write_8_full (1'b1), .user_w_write_8_open (),
+        .user_w_write_8_wren  (d8_wren), .user_w_write_8_data (d8_wdata), .user_w_write_8_full (d8_full), .user_w_write_8_open (d8_wopen),
         .user_w_mem_8_wren    (), .user_w_mem_8_data    (), .user_w_mem_8_full    (1'b1), .user_w_mem_8_open    (),
         .user_r_mem_8_rden    (), .user_r_mem_8_data  (8'd0), .user_r_mem_8_empty  (1'b1), .user_r_mem_8_eof  (1'b0),
         .user_r_mem_8_open    (), .user_mem_8_addr     (), .user_mem_8_addr_update (),
         .user_r_read_32_rden  (u_r_rden), .user_r_read_32_eof  (1'b0), .user_r_read_32_open (u_r_open),
         .user_r_read_32_data  (r_data), .user_r_read_32_empty(r_empty),
-        .user_r_read_8_rden   (), .user_r_read_8_eof   (1'b0), .user_r_read_8_open  (),
-        .user_r_read_8_data   (8'd0), .user_r_read_8_empty (1'b1),
+        .user_r_read_8_rden   (d8_rden), .user_r_read_8_eof   (1'b0), .user_r_read_8_open  (d8_ropen),
+        .user_r_read_8_data   (d8_rdata), .user_r_read_8_empty (d8_empty),
         .gtx_refclk_n(gtx_refclk_n), .gtx_refclk_p(gtx_refclk_p),
         .gtx_rxn(gtx_rxn), .gtx_rxp(gtx_rxp), .gtx_txn(gtx_txn), .gtx_txp(gtx_txp),
         .gpio_led(gpio_led),
@@ -160,7 +167,8 @@ module psram_top #(
     psram_phy_ef #(
         .DATA_BYTES(32),
         .CLK_FREQ_MHZ(125),          // 与引擎一致（tCEM 看门狗换算）
-        .TCEM_US(8)
+        .TCEM_US(8),
+        .FORCE_SLOW(FORCE_SLOW)
     ) u_phy (
         .clk(bus_clk), .rst_n(rst_n),
         .txn_req(txn_req), .txn_gnt(txn_gnt), .txn_wr(txn_wr), .txn_cmd(txn_cmd),
@@ -271,15 +279,132 @@ module psram_top #(
     assign led[1] = (tst == T_FAIL) || (dbg_info != 8'd0) ||
                     ((tst == T_DONE) && !usb_link);                  // FAIL 常亮 / USB 链路未起
 
+    //------------------------------------------------------------------ 8bit 调试寄存器文件（write_8=地址请求 / read_8=数据应答）
+    // 协议：PC 向 write_8 写 1 字节地址（full 在 pending 期间拉起节流），从 read_8 读 1 字节值。
+    // 寄存器表（地址: 内容）：
+    //   0x00=A5 魔术字  0x01=tst  0x02=dbg_info  0x03={init_done,qpi_mode,cal_pass,txn_err}
+    //   0x04=MFID 0x05=KGD
+    //   0x10..0x13=wptr[23:0] 0x14={wcnt,wsend} 0x15={wskid_n,wissue,wrestart}
+    //   0x20..0x23=rptr[23:0] 0x24=rwc 0x25=rrc 0x26={rden_d,rinflight,rdiscard}
+    //   0x30..0x37=cnt_wren(48b) 0x38..0x3F=cnt_rden 0x40..0x47=cnt_rdvalid
+    //   0x48..0x4F=cnt_burstdone 0x50..0x57=cnt_wrstall 0x58..0x5F=cnt_raccep
+`ifndef SIM_NO_USB
+    reg  [7:0]  d8_addr;
+    reg         d8_pend;
+    reg [47:0]  cnt_wren, cnt_rden, cnt_rdv, cnt_bd, cnt_stall, cnt_racc;
+    reg [23:0]  wptr_q;
+    wire        wptr_step = (u_bridge.wptr != wptr_q);
+
+    assign d8_full  = d8_pend;             // 一次一个请求
+    assign d8_empty = !d8_pend;
+
+    always @(posedge bus_clk) begin
+        if (!rst_n) begin
+            d8_pend <= 1'b0; d8_addr <= 8'd0;
+            cnt_wren <= 48'd0; cnt_rden <= 48'd0; cnt_rdv <= 48'd0;
+            cnt_bd <= 48'd0; cnt_stall <= 48'd0; cnt_racc <= 48'd0; wptr_q <= 24'd0;
+        end else begin
+        // 计数器（事件统计）
+        if (u_w_wren)                            cnt_wren  <= cnt_wren  + 1;
+        if (u_r_rden)                            cnt_rden  <= cnt_rden  + 1;
+        if (rd_valid && rd_ready)                cnt_rdv   <= cnt_rdv   + 1;
+        if (rd_accept)                           cnt_racc  <= cnt_racc  + 1;
+        if (wptr_step)                           cnt_bd    <= cnt_bd    + 1;
+        if (u_bridge.wissue && !wr_ready)        cnt_stall <= cnt_stall + 1;
+        wptr_q <= u_bridge.wptr;
+        // 请求-应答状态机
+        if (d8_wren && !d8_pend) begin
+            d8_addr  <= d8_wdata;
+            d8_pend  <= 1'b1;
+        end else if (d8_rden && d8_pend)
+            d8_pend  <= 1'b0;
+        end
+    end
+
+    always @* begin
+        case (d8_addr)
+            8'h00: d8_rdata = 8'hA5;
+            8'h01: d8_rdata = {5'b0, tst};
+            8'h02: d8_rdata = dbg_info;
+            8'h03: d8_rdata = {init_done, qpi_mode, cal_pass, txn_err, 4'b0};
+            8'h04: d8_rdata = u_native.u_core.idbuf[0];
+            8'h05: d8_rdata = u_native.u_core.idbuf[1];
+            8'h10: d8_rdata = u_bridge.wptr[7:0];
+            8'h11: d8_rdata = u_bridge.wptr[15:8];
+            8'h12: d8_rdata = u_bridge.wptr[23:16];
+            8'h13: d8_rdata = 8'd0;
+            8'h14: d8_rdata = {1'b0, u_bridge.wcnt, u_bridge.wsend};
+            8'h15: d8_rdata = {5'b0, u_bridge.wskid_n, u_bridge.wissue, u_bridge.wrestart};
+            8'h16: d8_rdata = {6'b0, u_native.u_core.wr_full, u_native.u_core.rd_busy};
+            8'h17: d8_rdata = u_native.u_core.state;          // core FSM（S_WSEND=12 S_WDONE=13）
+            8'h20: d8_rdata = u_bridge.rptr[7:0];
+            8'h21: d8_rdata = u_bridge.rptr[15:8];
+            8'h22: d8_rdata = u_bridge.rptr[23:16];
+            8'h23: d8_rdata = 8'd0;
+            8'h24: d8_rdata = {2'b0, u_bridge.rwc};
+            8'h25: d8_rdata = {2'b0, u_bridge.rrc};
+            8'h26: d8_rdata = {5'b0, u_bridge.rden_d, u_bridge.rinflight, u_bridge.rdiscard};
+            8'h30: d8_rdata = cnt_wren[7:0];
+            8'h31: d8_rdata = cnt_wren[15:8];
+            8'h32: d8_rdata = cnt_wren[23:16];
+            8'h33: d8_rdata = cnt_wren[31:24];
+            8'h34: d8_rdata = cnt_wren[39:32];
+            8'h35: d8_rdata = cnt_wren[47:40];
+            8'h38: d8_rdata = cnt_rden[7:0];
+            8'h39: d8_rdata = cnt_rden[15:8];
+            8'h3A: d8_rdata = cnt_rden[23:16];
+            8'h3B: d8_rdata = cnt_rden[31:24];
+            8'h3C: d8_rdata = cnt_rden[39:32];
+            8'h3D: d8_rdata = cnt_rden[47:40];
+            8'h40: d8_rdata = cnt_rdv[7:0];
+            8'h41: d8_rdata = cnt_rdv[15:8];
+            8'h42: d8_rdata = cnt_rdv[23:16];
+            8'h43: d8_rdata = cnt_rdv[31:24];
+            8'h44: d8_rdata = cnt_rdv[39:32];
+            8'h45: d8_rdata = cnt_rdv[47:40];
+            8'h48: d8_rdata = cnt_bd[7:0];
+            8'h49: d8_rdata = cnt_bd[15:8];
+            8'h4A: d8_rdata = cnt_bd[23:16];
+            8'h4B: d8_rdata = cnt_bd[31:24];
+            8'h4C: d8_rdata = cnt_bd[39:32];
+            8'h4D: d8_rdata = cnt_bd[47:40];
+            8'h50: d8_rdata = cnt_stall[7:0];
+            8'h51: d8_rdata = cnt_stall[15:8];
+            8'h52: d8_rdata = cnt_stall[23:16];
+            8'h53: d8_rdata = cnt_stall[31:24];
+            8'h54: d8_rdata = cnt_stall[39:32];
+            8'h55: d8_rdata = cnt_stall[47:40];
+            8'h58: d8_rdata = cnt_racc[7:0];
+            8'h59: d8_rdata = cnt_racc[15:8];
+            8'h5A: d8_rdata = cnt_racc[23:16];
+            8'h5B: d8_rdata = cnt_racc[31:24];
+            8'h5C: d8_rdata = cnt_racc[39:32];
+            8'h5D: d8_rdata = cnt_racc[47:40];
+            default: d8_rdata = 8'hEE;
+        endcase
+    end
+`endif
+
     //------------------------------------------------------------------ ILA（上板调试）
 `ifndef SIM_NO_USB
     wire        clk_ila;
     BUFG u_bufg_ila (.I(bus_clk), .O(clk_ila));
+    // 桥写通道调试探针（[P10] 丢字排查）：主机握手 + 桥内部状态全录
+    wire [2:0]  dbg_wcnt   = u_bridge.wcnt;
+    wire [2:0]  dbg_wsend  = u_bridge.wsend;
+    wire        dbg_wissue = u_bridge.wissue;
+    wire        dbg_wskidv = (u_bridge.wskid_n != 2'd0);   // [P10b] 2 深队列非空
+    wire [7:0]  dbg_wptr   = u_bridge.wptr[7:0];
+    wire [6:0]  dbg_wbus   = {u_w_open, u_w_wren, bw_wr_valid, wr_ready, bridge_w_full, dbg_wskidv, dbg_wissue};
+    wire [6:0]  dbg_rbus   = {u_r_open, u_r_rden, r_empty, bw_rd_req, rd_accept, rd_valid, rd_ready};
     ila_0 u_ila (
         .clk    (clk_ila),
-        .probe0 (init_done),
-        .probe1 (dbg_info),
-        .probe2 (tst)          // 自测状态：6=T_DONE(PASS) 7=T_FAIL——ILA 直接读板上的判定结果
+        .probe0 (dbg_wbus),        // {w_open,w_wren,wr_valid,wr_ready,w_full,wskid_v,wissue}
+        .probe1 (u_w_data),        // 主机字流
+        .probe2 ({dbg_wcnt, dbg_wsend, dbg_wptr}),   // {3,3,8}
+        .probe3 (dbg_rbus),        // 读通道握手
+        .probe4 (tst),             // 自测状态：6=T_DONE(PASS) 7=T_FAIL
+        .probe5 (dbg_info)
     );
 `endif
 

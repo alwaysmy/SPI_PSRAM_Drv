@@ -1,24 +1,43 @@
 `timescale 1ns / 1ps
-// psram_selftest_top：纯自测顶层（无 USB，MMCM 100MHz，LED 指示结果）
-module psram_selftest_top (
+// psram_selftest_top：纯自测顶层（无 USB，MMCM 50M sys_clk -> CLK_MHZ 引擎时钟，LED 指示结果）
+// CLK_MHZ=100 -> sclk=50MHz（板上已验证 PASS 档）；CLK_MHZ=125 -> sclk=62.5MHz（USB3 位流同频，隔离实验用）
+module psram_selftest_top #(
+    parameter integer CLK_MHZ = 125
+)(
     input  wire        sys_clk,
     output wire        psram_csn,
     output wire        psram_sclk,
     inout  wire [3:0]  psram_io,
     output wire [1:0]  led
 );
-    wire clkfb, clk100_u, clk100, mmcm_locked;
-    MMCME2_BASE #(
-        .BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(20.000),
-        .CLKFBOUT_MULT_F(20.000), .DIVCLK_DIVIDE(1),
-        .CLKOUT0_DIVIDE_F(10.000), .STARTUP_WAIT("FALSE")
-    ) u_mmcm (
-        .CLKIN1(sys_clk), .CLKFBIN(clkfb), .CLKFBOUT(clkfb), .CLKFBOUTB(),
-        .CLKOUT0(clk100_u), .CLKOUT0B(), .CLKOUT1(), .CLKOUT1B(), .CLKOUT2(),
-        .CLKOUT2B(), .CLKOUT3(), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
-        .LOCKED(mmcm_locked), .PWRDWN(1'b0), .RST(1'b0)
-    );
-    BUFG u_bufg (.I(clk100_u), .O(clk100));
+    wire clkfb, clk_u, clk100, mmcm_locked;
+    // VCO = 50MHz * 20 = 1000MHz 固定；CLKOUT0 = 1000/CLK_MHZ（100->10.0，125->8.0）
+    generate
+        if (CLK_MHZ == 125) begin : g_mmcm
+            MMCME2_BASE #(
+                .BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(20.000),
+                .CLKFBOUT_MULT_F(20.000), .DIVCLK_DIVIDE(1),
+                .CLKOUT0_DIVIDE_F(8.000), .STARTUP_WAIT("FALSE")
+            ) u_mmcm (
+                .CLKIN1(sys_clk), .CLKFBIN(clkfb), .CLKFBOUT(clkfb), .CLKFBOUTB(),
+                .CLKOUT0(clk_u), .CLKOUT0B(), .CLKOUT1(), .CLKOUT1B(), .CLKOUT2(),
+                .CLKOUT2B(), .CLKOUT3(), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+                .LOCKED(mmcm_locked), .PWRDWN(1'b0), .RST(1'b0)
+            );
+        end else begin : g_mmcm
+            MMCME2_BASE #(
+                .BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(20.000),
+                .CLKFBOUT_MULT_F(20.000), .DIVCLK_DIVIDE(1),
+                .CLKOUT0_DIVIDE_F(10.000), .STARTUP_WAIT("FALSE")
+            ) u_mmcm (
+                .CLKIN1(sys_clk), .CLKFBIN(clkfb), .CLKFBOUT(clkfb), .CLKFBOUTB(),
+                .CLKOUT0(clk_u), .CLKOUT0B(), .CLKOUT1(), .CLKOUT1B(), .CLKOUT2(),
+                .CLKOUT2B(), .CLKOUT3(), .CLKOUT3B(), .CLKOUT4(), .CLKOUT5(), .CLKOUT6(),
+                .LOCKED(mmcm_locked), .PWRDWN(1'b0), .RST(1'b0)
+            );
+        end
+    endgenerate
+    BUFG u_bufg (.I(clk_u), .O(clk100));
 
     reg [19:0] por = 20'd0;
     wire por_done = (por >= 20'd500000);
@@ -58,7 +77,7 @@ module psram_selftest_top (
     wire core_rst_n = rst_n && (rst_ext == 7'd0);
 
     psram_native_wrap #(
-        .DW(32), .AW(23), .BURST_BYTES(32), .CLK_FREQ_MHZ(100)
+        .DW(32), .AW(23), .BURST_BYTES(32), .CLK_FREQ_MHZ(CLK_MHZ)
     ) u_native (
         .clk(clk100), .rst_n(core_rst_n),
         .wr_addr(wr_addr), .wr_len(wr_len), .wr_data(wr_data),
@@ -76,7 +95,7 @@ module psram_selftest_top (
         .qpi_mode(qpi_mode)
     );
 
-    psram_phy_ef #(.DATA_BYTES(32), .CLK_FREQ_MHZ(100), .TCEM_US(8)) u_phy (
+    psram_phy_ef #(.DATA_BYTES(32), .CLK_FREQ_MHZ(CLK_MHZ), .TCEM_US(8)) u_phy (
         .clk(clk100), .rst_n(core_rst_n),
         .txn_req(txn_req), .txn_gnt(txn_gnt), .txn_wr(txn_wr), .txn_cmd(txn_cmd),
         .txn_addr(txn_addr), .txn_len(txn_len), .txn_done(txn_done), .txn_err(txn_err),
@@ -95,14 +114,19 @@ module psram_selftest_top (
     wire [7:0] sd = 8'hA0 + {5'd0, bi};
 
     //------------------------------------------------------------------ init 失败自动重试（FSM 声明之后）
-    wire retry_fire = (st == T_IDLE) && dbg_info[0] && (retry_cnt == 25'd19_999_999);
+    // 触发条件：ID 校验锁死（dbg_info[0]，FSM 未离开 T_IDLE）或读写比对失败（T_FAIL）。
+    // 每 ~200ms 复位 core+自测 FSM 重跑一轮 -> 失败波形周期性重现，逻辑分析仪单次触发即可抓到；
+    // 子卡/时序恢复后最多 200ms 自测自动跑起来（LED 直接出结果）。
+    wire fail_stuck = (st == T_FAIL);
+    wire retry_fire = ((st == T_IDLE) && dbg_info[0] || fail_stuck)
+                      && (retry_cnt == 25'd24_999_999);      // 125MHz 下 200ms
     always @(posedge clk100 or negedge rst_n) begin
         if (!rst_n) begin
             retry_cnt <= 25'd0; rst_ext <= 7'd0;
         end else begin
-            if (retry_fire)                       retry_cnt <= 25'd0;
-            else if (st == T_IDLE && dbg_info[0]) retry_cnt <= retry_cnt + 1'b1;
-            if (retry_fire)                       rst_ext <= 7'd100;   // 1µs 复位脉宽
+            if (retry_fire)                                        retry_cnt <= 25'd0;
+            else if ((st == T_IDLE && dbg_info[0]) || fail_stuck)  retry_cnt <= retry_cnt + 1'b1;
+            if (retry_fire)                       rst_ext <= 7'd125;   // 1µs 复位脉宽
             else if (rst_ext != 7'd0)             rst_ext <= rst_ext - 1'b1;
         end
     end
@@ -110,6 +134,10 @@ module psram_selftest_top (
     always @(posedge clk100 or negedge rst_n) begin
         if (!rst_n) begin
             st<=0; bi<=0; bb<=0;
+            wr_addr<=0; wr_len<=0; wr_data<=0; wr_valid<=0;
+            rd_addr<=0; rd_len<=0; rd_req<=0; rd_ready<=0;
+        end else if (retry_fire) begin          // 重跑：清自测 FSM（core 由 core_rst_n 同步复位）
+            st<=T_IDLE; bi<=0; bb<=0;
             wr_addr<=0; wr_len<=0; wr_data<=0; wr_valid<=0;
             rd_addr<=0; rd_len<=0; rd_req<=0; rd_ready<=0;
         end else begin

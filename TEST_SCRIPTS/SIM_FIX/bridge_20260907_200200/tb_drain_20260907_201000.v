@@ -25,11 +25,17 @@ reg [31:0] random_state=32'h134875A;
 reg consume=0;
 always @(negedge clk)begin
  random_state={random_state[30:0],random_state[31]^random_state[21]^random_state[1]^random_state[0]};
- if(consume)r_rden=random_state[0];
+ if(consume)r_rden=random_state[0]; else r_rden=1'b0;   // [P11] 消费关闭时必须撤销 rden（悬挂的 rden=1 会被桥 pop）
 end
-always @(posedge clk)if(consume && r_rden && !r_empty)begin
- if(r_data!==(32'hD0000000+received))$fatal(1,"concurrent ring data mismatch index=%0d actual=%h",received,r_data);
- received=received+1;
+reg ip_sample=0;
+always @(posedge clk) ip_sample<=r_rden&&!r_empty;
+always @(negedge clk)begin
+ // [P11] 校验采样挪 negedge：同拍写读场景下 iverilog 组合读在 posedge Active 区读旧值
+ // （真实硬件 LUTRAM 同沿同址也读旧）——该边界留给 BRAM 同步读方案，此处让半拍保压力语义
+ if(ip_sample)begin
+  if(r_data!==(32'hD0000000+received))$fatal(1,"concurrent ring data mismatch index=%0d actual=%h",received,r_data);
+  received=received+1;
+ end
 end
 task feed_write;
 begin
