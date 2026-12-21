@@ -15,8 +15,13 @@
 //=============================================================================================
 
 module psram_usb3ip_top #(
-    parameter integer INIT_US    = 150,
-    parameter integer FORCE_SLOW = 0
+    parameter integer INIT_US     = 150,
+    parameter integer FORCE_SLOW  = 0,
+    parameter integer BURST_BYTES = 64,
+    parameter integer TCEM_US     = 3,
+    parameter integer TCPH_NS     = 50,
+    parameter integer TCHD_NS     = 20,
+    parameter integer PAGE_BYTES  = 1024
 )(
     input  wire        sys_clk,       // 50MHz（E15）——仅 PHY 复位域与 POR
     input  wire        gtx_refclk_p,  // 125MHz（B6）
@@ -128,6 +133,8 @@ module psram_usb3ip_top #(
     end
 
     //================== PSRAM 控制链（usb_clk 125MHz 单域）==================
+    localparam integer LEN_W = $clog2(BURST_BYTES + 1);
+
     wire         txn_req, txn_wr, txn_gnt, txn_done, txn_err, txn_qcmd;
     wire [7:0]   txn_cmd;
     wire [23:0]  txn_addr;
@@ -148,26 +155,26 @@ module psram_usb3ip_top #(
     wire         wr_busy;
 
     // native 口（双主 mux 输出）
-    wire [22:0]  wr_addr;
-    wire [5:0]   wr_len;
-    wire [31:0]  wr_data;
-    wire         wr_valid;
-    wire [22:0]  rd_addr;
-    wire [5:0]   rd_len;
-    wire         rd_req;
+    wire [22:0]      wr_addr;
+    wire [LEN_W-1:0] wr_len;
+    wire [31:0]      wr_data;
+    wire             wr_valid;
+    wire [22:0]      rd_addr;
+    wire [LEN_W-1:0] rd_len;
+    wire             rd_req;
 
     // 双主 mux：自测（上电一次）与 USB 桥分时
-    reg  [22:0]  st_wr_addr, st_rd_addr;
-    reg  [5:0]   st_wr_len, st_rd_len;
-    reg  [31:0]  st_wr_data;
-    reg          st_wr_valid, st_rd_req, st_rd_ready;
-    wire [22:0]  bw_wr_addr, bw_rd_addr;
-    wire [31:0]  bw_wr_data;
-    wire         bw_wr_valid, bw_rd_req;
-    wire         use_bridge;
+    reg  [22:0]      st_wr_addr, st_rd_addr;
+    reg  [LEN_W-1:0] st_wr_len, st_rd_len;
+    reg  [31:0]      st_wr_data;
+    reg              st_wr_valid, st_rd_req, st_rd_ready;
+    wire [22:0]      bw_wr_addr, bw_rd_addr;
+    wire [31:0]      bw_wr_data;
+    wire             bw_wr_valid, bw_rd_req;
+    wire             use_bridge;
 
     psram_native_wrap #(
-        .DW(32), .AW(23), .BURST_BYTES(32), .CLK_FREQ_MHZ(125), .INIT_US(INIT_US)
+        .DW(32), .AW(23), .BURST_BYTES(BURST_BYTES), .CLK_FREQ_MHZ(125), .INIT_US(INIT_US)
     ) u_native (
         .clk(usb_clk), .rst_n(usb_rst_n),
         .wr_addr(wr_addr), .wr_len(wr_len), .wr_data(wr_data),
@@ -185,8 +192,12 @@ module psram_usb3ip_top #(
         .qpi_mode(qpi_mode)
     );
 
-    psram_phy_ef #(
-        .DATA_BYTES(32), .CLK_FREQ_MHZ(125), .TCEM_US(3),
+    psram_phy_stream #(
+        .CLK_FREQ_MHZ(125),
+        .TCEM_US(TCEM_US),
+        .TCPH_NS(TCPH_NS),
+        .TCHD_NS(TCHD_NS),
+        .PAGE_BYTES(PAGE_BYTES),
         .FORCE_SLOW(FORCE_SLOW)
     ) u_phy (
         .clk(usb_clk), .rst_n(usb_rst_n),
@@ -205,7 +216,7 @@ module psram_usb3ip_top #(
     assign w_full  = !usb_ready || !use_bridge || bridge_w_full;
     assign r_empty = !usb_ready || !use_bridge || bridge_r_empty;
 
-    psram_usb_bridge #(.AW(23)) u_bridge (
+    psram_usb_bridge #(.AW(23), .BURST_BYTES(BURST_BYTES)) u_bridge (
         .bus_clk(usb_clk), .rst_n(usb_rst_n && use_bridge),
         .w_wren(u_w_wren && usb_ready && use_bridge), .w_data(u_w_data),
         .w_full(bridge_w_full), .w_open(u_w_open),
@@ -224,14 +235,14 @@ module psram_usb3ip_top #(
     reg [2:0]  tst;
     reg [2:0]  burst_i, beat_i;
     assign use_bridge = (tst == T_DONE);
-    assign wr_addr  = use_bridge ? bw_wr_addr  : st_wr_addr;
-    assign wr_len   = use_bridge ? 6'd32       : st_wr_len;
-    assign wr_data  = use_bridge ? bw_wr_data  : st_wr_data;
-    assign wr_valid = use_bridge ? bw_wr_valid : st_wr_valid;
-    assign rd_addr  = use_bridge ? bw_rd_addr  : st_rd_addr;
-    assign rd_len   = use_bridge ? 6'd32       : st_rd_len;
-    assign rd_req   = use_bridge ? bw_rd_req   : st_rd_req;
-    assign rd_ready = use_bridge ? 1'b1        : st_rd_ready;
+    assign wr_addr  = use_bridge ? bw_wr_addr             : st_wr_addr;
+    assign wr_len   = use_bridge ? BURST_BYTES[LEN_W-1:0] : st_wr_len;
+    assign wr_data  = use_bridge ? bw_wr_data             : st_wr_data;
+    assign wr_valid = use_bridge ? bw_wr_valid            : st_wr_valid;
+    assign rd_addr  = use_bridge ? bw_rd_addr             : st_rd_addr;
+    assign rd_len   = use_bridge ? BURST_BYTES[LEN_W-1:0] : st_rd_len;
+    assign rd_req   = use_bridge ? bw_rd_req              : st_rd_req;
+    assign rd_ready = use_bridge ? 1'b1                   : st_rd_ready;
 
     function [31:0] exp_word(input [7:0] seed, input [2:0] b);
         reg [7:0] s;
@@ -246,7 +257,7 @@ module psram_usb3ip_top #(
         if (!usb_rst_n) begin
             tst <= T_IDLE; burst_i <= 3'd0; beat_i <= 3'd0;
             st_wr_addr <= 23'd0; st_rd_addr <= 23'd0;
-            st_wr_len <= 6'd32; st_rd_len <= 6'd32;
+            st_wr_len <= 32; st_rd_len <= 32;
             st_wr_valid <= 1'b0; st_wr_data <= 32'd0;
             st_rd_req <= 1'b0; st_rd_ready <= 1'b0;
         end else begin
@@ -254,7 +265,7 @@ module psram_usb3ip_top #(
                 T_IDLE: if (init_done) begin burst_i <= 3'd0; tst <= T_WR; end
                 T_WR: begin
                     st_wr_addr  <= {12'h000, burst_i, 5'd0};
-                    st_wr_len   <= 6'd32;
+                    st_wr_len   <= 32;
                     st_wr_valid <= 1'b1;
                     st_wr_data  <= exp_word(seed_i, 3'd0);
                     beat_i      <= 3'd0;
@@ -274,7 +285,7 @@ module psram_usb3ip_top #(
                 end
                 T_RD: begin
                     st_rd_addr  <= {12'h000, burst_i, 5'd0};
-                    st_rd_len   <= 6'd32;
+                    st_rd_len   <= 32;
                     st_rd_req   <= 1'b1;
                     st_rd_ready <= 1'b1;
                     beat_i      <= 3'd0;
@@ -362,6 +373,8 @@ module psram_usb3ip_top #(
             8'h04: d8_mux = u_native.u_core.idbuf[0];
             8'h05: d8_mux = u_native.u_core.idbuf[1];
             8'h06: d8_mux = usb_debug_status;
+            8'h07: d8_mux = BURST_BYTES[7:0];
+            8'h08: d8_mux = 8'd125;                       // PSRAM 域工作时钟 MHz（compact_62m5）
             8'h10: d8_mux = dbg_wptr[7:0];
             8'h11: d8_mux = dbg_wptr[15:8];
             8'h12: d8_mux = dbg_wptr[23:16];

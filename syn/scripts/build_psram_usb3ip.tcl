@@ -68,9 +68,8 @@ set usb3_sv_srcs [list \
 
 set psram_v_srcs [list \
   "$PRJ_DIR/rtl/core/psram_ctrl_core.v" \
-  "$PRJ_DIR/rtl/phy/qspi_engine_ef.v" \
   "$PRJ_DIR/rtl/phy/qspi_io.v" \
-  "$PRJ_DIR/rtl/phy/psram_phy_ef.v" \
+  "$PRJ_DIR/rtl/phy/psram_phy_stream.v" \
   "$PRJ_DIR/SPI_PSRAM_NativePort/psram_native_wrap.v" \
   "$PRJ_DIR/rtl/usb/psram_usb_bridge.v" \
   "$PRJ_DIR/rtl/intf/psram_usb3ip_top.v" \
