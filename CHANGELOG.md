@@ -19,8 +19,8 @@
 ### 实测与验证结果（`fast_131m_b256`）
 - **Vivado 2018.3（`xc7a35tcsg325-2`）**：`WNS = +0.219 ns`，`WHS = +0.059 ns`，`DRC_ERR = 0`，`0 Critical Warnings`，`0 Unconstrained Endpoints`。
 - **实板（`19E80DA` SRAM 烧录 + 厘米级飞线，ESP-PSRAM64H `ID=0D:5D`）**：
-  - 上电调相：`cal_win = 30/56`（**192.9°** 眼宽），锁定 `ctr = 7`，`cal_stat = 0x0F`。
-  - USB3 8 轮 `8 MiB + 16 MiB`（192 MiB 写 + 192 MiB 读，按 `0x7FFC00` 回绕）：**16/16 ALL PASS**，**零排空告警**，`short = 0`；稳态 WR **`62.22–62.38 MB/s`**（峰值 `62.38 MB/s`，单轮 OS 抖动低谷 `59.13 MB/s`），RD **`60.39–61.74 MB/s`**（稳态 `61.45–61.74 MB/s`），与 ModelSim 仿真吻合度 > 99.7%。
+  - 上电调相：含飞线 `cal_win = 30/56`（**192.9°**），锁定 `ctr = 7`；**去飞线复测** `cal_win = 33/56`（**212.1° / 4.49 ns**，+408 ps 眼宽），中心自动前移至 `ctr = 5`（-272 ps 寄生延迟），`cal_stat = 0x0F`。
+  - USB3 8 轮 `8 MiB + 16 MiB`（192 MiB 写 + 192 MiB 读，按 `0x7FFC00` 回绕）：含飞线与去飞线均 **16/16 ALL PASS**，**零排空告警**，`short = 0`；WR 峰值 **`62.38 MB/s`**，RD 峰值 **`61.74 MB/s`**（稳态 `61.31–61.74 MB/s`），与 ModelSim 仿真吻合度 > 99.7%。
 
 ---
 
