@@ -96,6 +96,16 @@ dide_usb3_ip (Artix-7 GTP, 125 MHz usb_clk)
 | **Phase 4 (`fast_80m`)** | **160 / 80.0 MHz** | **64B / 流式 PHY + CDC** | **31.44 – 32.78** | **31.24 – 31.70** | **0** | **16/16 PASS** |
 | **Phase 5 (`fast_100m`)** | **200 / 100.0 MHz** | **64B / 流水化 PHY + CDC** | **38.47 – 40.48** | **38.46 – 39.25** | **0** | **16/16 PASS** |
 | **Phase 6 (`fast_133m`)** | **133.33 / 133.33 MHz** | **64B / 1× DDR-SCLK PHY** | **48.50 – 49.78** | **46.64 – 47.39** | **0** | **16/16 ALL PASS (0 bit 错)** |
+| **Phase 7 (`fast_131m_cal`)** | **131.25 / 131.25 MHz** | **64B / 动态调相 + AXI4 v2** | **44.94 – 49.02** | **45.72 – 46.65** | **0** | **16/16 ALL PASS** |
+| **Phase 8 (`fast_131m_b256`)** | **131.25 / 131.25 MHz** | **256B / 2-slot + 2-in-flight** | **62.22 – 62.38** | **61.45 – 61.74** | **0** | **16/16 ALL PASS (0 bit 错)** |
+
+### Phase 7（`fast_131m_cal`）：131.25 MHz 严格合规 + 56 点动态调相 + AXI4 v2
+- 将默认高速档切至 **131.25 MHz**（`MULT=21, DIV=8`，满足 ESP-PSRAM64H 133 MHz 规格上限并保留 133.33 MHz 可选），上电扫描 MMCM 56 点细相移（360°）自动锁眼图中心（含飞线实测 `cal_win=33/56 = 212.1°`），并保留顶部 1 KB `[0x7FFC00, 0x800000)` 专供校准与自测。
+- Core 新增精确 `CLK_FREQ_HZ` 计时、`EN_ACCEPT_ORDER=1` 同址保序与错误传播；`psram_axi4_wrap.v` 升级至 v2（窄传输字节车道对齐、保守 B 响应、`EN_HAZARD_BARRIER=1`、保留区拦截）。
+
+### Phase 8（`fast_131m_b256` + AXI4 原生 `WRAP`）：方案 B 突破 62 MB/s
+- 在 131.25 MHz + `tCPH=50 ns` + `tCHD=20 ns` 零放松下，采用 `BURST_BYTES=256`、`TCEM_US=5`（单段 4.05 µs ≤ 8 µs 规格）、Core 2-slot ping-pong 双缓冲与 USB Bridge 2-in-flight 读预取，实测稳态吞吐跃升至 **WR 62.22–62.38 MB/s / RD 61.45–61.74 MB/s**（Core+PHY 仅 `1,018 LUT / 443 FF / 0 BRAM`，`WNS=+0.219 ns, WHS=+0.059 ns`）。
+- `psram_axi4_wrap.v` 补齐 Arm IHI0022H 原生 `WRAP`（2/4/8/16 拍）突发支持，配套 `sim/run_modelsim.ps1` 实现 ModelSim 8 套件一键回归。
 
 ---
 
@@ -126,5 +136,5 @@ dide_usb3_ip (Artix-7 GTP, 125 MHz usb_clk)
 
 ## 6. 物理信号完整性与后续演进建议
 
-- 在当前开发板带数厘米逻辑分析仪飞线的条件下，**133.33 MHz SCLK（`fast_133m`）** 通过 `ODDR` 中心对齐 TX 与 `+135°` 相移 RX 采样时钟，已稳定通过 8 轮全片 8 MiB + 16 MiB 连续回读校验（0 bit 错，写 `48.50–49.78 MB/s`、读 `46.64–47.39 MB/s`），未触发飞线信号完整性瓶颈。
-- 若后续需要进一步扩大不同 PCB 走线长度 / 温度下的读采样裕量，可在上电初始化阶段增加自动相位扫描（`PSEN/PSINCDEC` 动态调相或 4 档相位自检），或针对 `psram_axi4_wrap` 按需补充同地址 RAW/WAR 并发保序锁（`EN_HAZARD_BARRIER`）。
+- 在当前开发板带数厘米逻辑分析仪飞线的条件下，**131.25 MHz 方案 B（`fast_131m_b256`）** 通过 `ODDR` 中心对齐 TX 与 56 点动态调相 RX 采样（实测眼宽 `192.9°–212.1°`），已稳定通过 8 轮全片 `8 MiB + 16 MiB` 连续回读校验（0 bit 错，`short=0`，写 `62.22–62.38 MB/s`、读 `61.45–61.74 MB/s`）。
+- 后续待办项见根目录 [`README.md`](../README.md) 路线图：去飞线实板复测眼宽与长稳烤机、按需评估全 1-bit SPI 兼容模式与 SPI 长写续传、以及公开发布前的 `LICENSE` 与 `ref/` 清理。
