@@ -96,6 +96,20 @@ $AllTests = @(
             "sim/tb/tb_phy_ddr.v"
         )
         Pass  = "PASS"
+    },
+    @{
+        Name  = "tb_scheme_b_perf"
+        Top   = "tb_scheme_b_perf"
+        Files = @(
+            "rtl/core/psram_ctrl_core.v",
+            "SPI_PSRAM_NativePort/psram_native_wrap.v",
+            "rtl/phy/qspi_io_ddr.v",
+            "rtl/phy/psram_phy_ddr.v",
+            "rtl/usb/psram_usb_bridge.v",
+            "sim/model/psram_qspi_model.v",
+            "sim/tb/tb_scheme_b_perf.v"
+        )
+        Pass  = "SCHEME_B_PERF ALL PASS"
     }
 )
 

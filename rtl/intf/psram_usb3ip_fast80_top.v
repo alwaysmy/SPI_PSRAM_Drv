@@ -15,8 +15,8 @@
 module psram_usb3ip_fast80_top #(
     parameter integer INIT_US            = 150,
     parameter integer FORCE_SLOW         = 0,
-    parameter integer BURST_BYTES        = 64,
-    parameter integer TCEM_US            = 3,
+    parameter integer BURST_BYTES        = 256,
+    parameter integer TCEM_US            = 5,
     parameter integer TCPH_NS            = 50,
     parameter integer TCHD_NS            = 20,
     parameter integer PAGE_BYTES         = 1024,
@@ -309,7 +309,7 @@ module psram_usb3ip_fast80_top #(
     wire        wr_fifo_rd_en = !wr_fifo_empty && !bridge_w_full && use_bridge && wr_fifo_rst_psram_n;
 
     async_fifo #(
-        .DW(32), .AW(5), .AFULL_MARG(4), .FWFT(1)
+        .DW(32), .AW(7), .AFULL_MARG(8), .FWFT(1)
     ) u_wr_fifo (
         .wr_clk   (usb_clk),
         .wr_rst_n (wr_fifo_rst_usb_n),
@@ -342,7 +342,7 @@ module psram_usb3ip_fast80_top #(
     end
 
     async_fifo #(
-        .DW(32), .AW(5), .AFULL_MARG(4), .FWFT(0)
+        .DW(32), .AW(7), .AFULL_MARG(8), .FWFT(0)
     ) u_rd_fifo (
         .wr_clk   (psram_clk),
         .wr_rst_n (rd_fifo_rst_psram_n),
@@ -999,6 +999,7 @@ module psram_usb3ip_fast80_top #(
             8'h09: d8_mux = {2'b0, cal_len_s2};           // 动态调相窗口宽度（每格 6.43°）
             8'h0A: d8_mux = {2'b0, cal_ctr_s2};           // 动态调相锁定中心点（0..55）
             8'h0B: d8_mux = {4'b0, USE_DYN_CAL[0], cal_stat_s2}; // {4'b0, dyn_en, cal_done, cal_pass, st_pass}
+            8'h0C: d8_mux = BURST_BYTES[15:8];            // BURST_BYTES 高字节（0x0C:0x07 拼出完整 16-bit）
             8'h10: d8_mux = wptr_s2[7:0];
             8'h11: d8_mux = wptr_s2[15:8];
             8'h12: d8_mux = wptr_s2[23:16];

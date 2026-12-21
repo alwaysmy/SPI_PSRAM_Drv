@@ -141,7 +141,9 @@ module tb_phy_ddr;
             end
         end
         r_open <= 1'b0;
-        repeat (40) @(posedge clk133);
+        repeat (10) @(posedge clk133);
+        while (u_nat.rd_busy) @(posedge clk133);
+        repeat (10) @(posedge clk133);
         $display("[%0t] T1 (4KB bridge @133MHz): errs=%0d proto_err=%0d", $time, errs, err_proto);
 
         // T2: Cross 1 KB page boundary (0x3E0, 64B -> 32B+32B auto-split)
