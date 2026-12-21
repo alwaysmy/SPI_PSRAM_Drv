@@ -41,10 +41,10 @@ module tb_axi4_p0_regression;
         .BURST_BYTES(32), .CLK_FREQ_MHZ(50), .INIT_US(1)
     ) dut (
         .clk(clk), .rst_n(rst_n),
-        .awid(awid), .awaddr(awaddr), .awlen(awlen), .awburst(awburst), .awvalid(awvalid), .awready(awready),
+        .awid(awid), .awaddr(awaddr), .awlen(awlen), .awsize(3'd2), .awburst(awburst), .awvalid(awvalid), .awready(awready),
         .wdata(wdata), .wstrb(wstrb), .wlast(wlast), .wvalid(wvalid), .wready(wready),
         .bid(bid), .bresp(bresp), .bvalid(bvalid), .bready(bready),
-        .arid(arid), .araddr(araddr), .arlen(arlen), .arburst(arburst), .arvalid(arvalid), .arready(arready),
+        .arid(arid), .araddr(araddr), .arlen(arlen), .arsize(3'd2), .arburst(arburst), .arvalid(arvalid), .arready(arready),
         .rid(rid), .rdata(rdata), .rresp(rresp), .rlast(rlast), .rvalid(rvalid), .rready(rready),
         .init_done(init_done), .cal_pass(cal_pass), .dbg_info(dbg_info),
         .txn_req(txn_req), .txn_wr(txn_wr), .txn_cmd(txn_cmd), .txn_addr(txn_addr), .txn_len(txn_len),
@@ -178,6 +178,192 @@ module tb_axi4_p0_regression;
             end
         end
         $display("PASS T3: back-to-back AR gated cleanly by arready (errs=%0d)", errs);
+
+        // T4: Concurrent RAW (write 16 beats to 0x200; issue AR to 0x200 BEFORE bvalid returns)
+        awid    <= 4'hC;
+        awaddr  <= 23'h000200;
+        awlen   <= 8'd15;
+        awburst <= 2'b01;
+        awvalid <= 1'b1;
+        @(posedge clk);
+        while (!awready) @(posedge clk);
+        awvalid <= 1'b0;
+
+        for (i = 0; i < 16; i = i + 1) begin
+            wvalid <= 1'b1;
+            wstrb  <= 4'hF;
+            wdata  <= 32'hC300_0000 ^ (i * 32'h0011_0001);
+            wlast  <= (i == 15);
+            if (i == 8) begin
+                // Assert overlapping AR mid-write!
+                arid    <= 4'hC;
+                araddr  <= 23'h000200;
+                arlen   <= 8'd15;
+                arburst <= 2'b01;
+                arvalid <= 1'b1;
+            end
+            @(posedge clk);
+            while (!wready) @(posedge clk);
+            if (arvalid && arready) arvalid <= 1'b0;
+        end
+        wvalid <= 1'b0;
+        wlast  <= 1'b0;
+
+        // Wait for both B and all 16 R beats (whichever order)
+        begin : t4_join
+            integer r_got, b_got;
+            r_got = 0; b_got = 0;
+            rready <= 1'b1;
+            while (r_got < 16 || b_got == 0) begin
+                @(posedge clk);
+                if (arvalid && arready) arvalid <= 1'b0;
+                if (bvalid && bready) begin
+                    if (bresp !== 2'b00 || bid !== 4'hC) begin
+                        $display("FAIL T4 B: bid=%h bresp=%b", bid, bresp);
+                        errs = errs + 1;
+                    end
+                    b_got = 1;
+                end
+                if (rvalid && rready) begin
+                    exp_word = 32'hC300_0000 ^ (r_got * 32'h0011_0001);
+                    if (rdata !== exp_word || rid !== 4'hC || rresp !== 2'b00) begin
+                        $display("FAIL T4 RAW beat %0d: got=%h exp=%h rresp=%b", r_got, rdata, exp_word, rresp);
+                        errs = errs + 1;
+                    end
+                    r_got = r_got + 1;
+                end
+            end
+        end
+        $display("PASS T4: concurrent RAW ordering verified (errs=%0d)", errs);
+
+        // T5: Concurrent WAR (issue 16-beat read from 0x200 with backpressure, then issue AW+W to 0x200)
+        arid    <= 4'hD;
+        araddr  <= 23'h000200;
+        arlen   <= 8'd15;
+        arburst <= 2'b01;
+        arvalid <= 1'b1;
+        rready  <= 1'b0;
+        @(posedge clk);
+        while (!arready) @(posedge clk);
+        arvalid <= 1'b0;
+
+        // Wait a few cycles so read is actively in-flight in core, then start overlapping write
+        repeat (5) @(posedge clk);
+        awid    <= 4'hD;
+        awaddr  <= 23'h000200;
+        awlen   <= 8'd15;
+        awburst <= 2'b01;
+        awvalid <= 1'b1;
+        begin : t5_join
+            integer r_got, w_sent, b_got;
+            r_got = 0; w_sent = 0; b_got = 0;
+            stall_cyc = 0;
+            while (r_got < 16 || b_got == 0) begin
+                stall_cyc = stall_cyc + 1;
+                rready <= ((stall_cyc % 3) == 0);
+                if (awvalid && awready) begin
+                    awvalid <= 1'b0;
+                    wvalid  <= 1'b1;
+                    wstrb   <= 4'hF;
+                    wdata   <= 32'hD400_0000 ^ (w_sent * 32'h0001_0010);
+                    wlast   <= (w_sent == 15);
+                end else if (wvalid && wready) begin
+                    w_sent = w_sent + 1;
+                    if (w_sent == 16) begin
+                        wvalid <= 1'b0;
+                        wlast  <= 1'b0;
+                    end else begin
+                        wdata <= 32'hD400_0000 ^ (w_sent * 32'h0001_0010);
+                        wlast <= (w_sent == 15);
+                    end
+                end
+                @(posedge clk);
+                if (bvalid && bready) begin
+                    if (bresp !== 2'b00 || bid !== 4'hD) begin
+                        $display("FAIL T5 B: bid=%h bresp=%b", bid, bresp);
+                        errs = errs + 1;
+                    end
+                    b_got = 1;
+                end
+                if (rvalid && rready) begin
+                    exp_word = 32'hC300_0000 ^ (r_got * 32'h0011_0001);
+                    if (rdata !== exp_word || rid !== 4'hD || rresp !== 2'b00) begin
+                        $display("FAIL T5 WAR beat %0d: got=%h exp=%h (corrupted by new write!)", r_got, rdata, exp_word);
+                        errs = errs + 1;
+                    end
+                    r_got = r_got + 1;
+                end
+            end
+        end
+        rready <= 1'b1;
+        // Read back 0x200 to confirm new data landed
+        arid    <= 4'hE;
+        araddr  <= 23'h000200;
+        arlen   <= 8'd15;
+        arvalid <= 1'b1;
+        @(posedge clk);
+        while (!arready) @(posedge clk);
+        arvalid <= 1'b0;
+        i = 0;
+        while (i < 16) begin
+            @(posedge clk);
+            if (rvalid && rready) begin
+                exp_word = 32'hD400_0000 ^ (i * 32'h0001_0010);
+                if (rdata !== exp_word) begin
+                    $display("FAIL T5 post-WAR read beat %0d: got=%h exp=%h", i, rdata, exp_word);
+                    errs = errs + 1;
+                end
+                i = i + 1;
+            end
+        end
+        $display("PASS T5: concurrent WAR ordering verified (errs=%0d)", errs);
+
+        // T6a: Early WLAST (awlen=3, wlast asserted on beat 1) -> SLVERR, no hang
+        awid    <= 4'h1;
+        awaddr  <= 23'h000300;
+        awlen   <= 8'd3;
+        awburst <= 2'b01;
+        awvalid <= 1'b1;
+        @(posedge clk);
+        while (!awready) @(posedge clk);
+        awvalid <= 1'b0;
+        for (i = 0; i < 2; i = i + 1) begin
+            wvalid <= 1'b1; wstrb <= 4'hF; wdata <= 32'hBAD0_0000 + i;
+            wlast  <= (i == 1);
+            @(posedge clk);
+            while (!wready) @(posedge clk);
+        end
+        wvalid <= 1'b0; wlast <= 1'b0;
+        while (!bvalid) @(posedge clk);
+        if (bresp !== 2'b10 || bid !== 4'h1) begin
+            $display("FAIL T6a early WLAST: bid=%h bresp=%b (exp SLVERR)", bid, bresp);
+            errs = errs + 1;
+        end
+        @(posedge clk);
+
+        // T6b: Missing WLAST (awlen=1, wlast=0 on beat 1) -> SLVERR, no hang
+        awid    <= 4'h2;
+        awaddr  <= 23'h000310;
+        awlen   <= 8'd1;
+        awburst <= 2'b01;
+        awvalid <= 1'b1;
+        @(posedge clk);
+        while (!awready) @(posedge clk);
+        awvalid <= 1'b0;
+        for (i = 0; i < 2; i = i + 1) begin
+            wvalid <= 1'b1; wstrb <= 4'hF; wdata <= 32'hBAD1_0000 + i;
+            wlast  <= 1'b0;
+            @(posedge clk);
+            while (!wready) @(posedge clk);
+        end
+        wvalid <= 1'b0;
+        while (!bvalid) @(posedge clk);
+        if (bresp !== 2'b10 || bid !== 4'h2) begin
+            $display("FAIL T6b missing WLAST: bid=%h bresp=%b (exp SLVERR)", bid, bresp);
+            errs = errs + 1;
+        end
+        @(posedge clk);
+        $display("PASS T6: early/missing WLAST cleanly flagged SLVERR (errs=%0d)", errs);
 
         if (errs == 0)
             $display("==== AXI4 P0 REGRESSION ALL PASS ====");

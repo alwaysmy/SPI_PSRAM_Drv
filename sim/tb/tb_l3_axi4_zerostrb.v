@@ -62,11 +62,11 @@ module tb_l3_axi4;
         .DATA_WIDTH(DW), .ADDR_WIDTH(AW), .ID_WIDTH(4), .BURST_BYTES(BB), .CLK_FREQ_MHZ(50)
     ) dut (
         .clk(clk), .rst_n(rst_n),
-        .awid(awid), .awaddr(awaddr), .awlen(awlen), .awburst(awburst),
+        .awid(awid), .awaddr(awaddr), .awlen(awlen), .awsize(3'd2), .awburst(awburst),
         .awvalid(awvalid), .awready(awready),
         .wdata(wdata), .wstrb(wstrb), .wlast(wlast), .wvalid(wvalid), .wready(wready),
         .bid(bid), .bresp(bresp), .bvalid(bvalid), .bready(bready),
-        .arid(arid), .araddr(araddr), .arlen(arlen), .arburst(arburst),
+        .arid(arid), .araddr(araddr), .arlen(arlen), .arsize(3'd2), .arburst(arburst),
         .arvalid(arvalid), .arready(arready),
         .rid(rid), .rdata(rdata), .rresp(rresp), .rlast(rlast), .rvalid(rvalid), .rready(rready),
         .init_done(init_done), .cal_pass(cal_pass), .dbg_info(dbg_info),
@@ -134,7 +134,9 @@ module tb_l3_axi4;
     task axi_read(input [22:0] addr, input integer nbeats, input [1:0] burst);
         integer k, g;
         reg [7:0] eb;
+        reg [22:0] base_addr;
         begin
+            base_addr = {addr[22:2], 2'b00};
             @(negedge clk);
             arvalid = 1'b1; araddr = addr; arlen = nbeats-1; arburst = burst;
             while (arready !== 1'b1) @(negedge clk);
@@ -148,13 +150,18 @@ module tb_l3_axi4;
                     errors = errors + 1;
                     $display("[%0t] ERR rid=%0h (exp 6)", $time, rid);
                 end
-                for (g = 0; g < BPB; g = g + 1) begin
-                    eb = exp_mem[addr + k*BPB + g];
-                    if (rdata[8*g +: 8] !== eb) begin
-                        errors = errors + 1;
-                        $display("[%0t] ERR rd a=%06h+%0d got=%02h exp=%02h",
-                                 $time, addr, k*BPB+g, rdata[8*g +: 8], eb);
+                if (burst == 2'b01) begin
+                    for (g = 0; g < BPB; g = g + 1) begin
+                        eb = exp_mem[base_addr + k*BPB + g];
+                        if (rdata[8*g +: 8] !== eb) begin
+                            errors = errors + 1;
+                            $display("[%0t] ERR rd a=%06h+%0d got=%02h exp=%02h",
+                                     $time, base_addr, k*BPB+g, rdata[8*g +: 8], eb);
+                        end
                     end
+                end else if (rresp !== 2'b10 || rdata !== 32'd0) begin
+                    errors = errors + 1;
+                    $display("[%0t] ERR bad-burst rd rresp=%b rdata=%08h", $time, rresp, rdata);
                 end
                 if (k == nbeats-1 && rlast !== 1'b1) begin
                     errors = errors + 1;
@@ -166,14 +173,16 @@ module tb_l3_axi4;
         end
     endtask
 
-    // 期望侧：按 strb 应用一次 AXI 写
+    // 期望侧：按 AXI4 字节通道对齐 + strb 应用一次写
     task exp_apply(input [22:0] addr, input integer nbeats);
         integer k, g;
+        reg [22:0] base_addr;
         begin
+            base_addr = {addr[22:2], 2'b00};
             for (k = 0; k < nbeats; k = k + 1)
                 for (g = 0; g < BPB; g = g + 1)
-                    if (bfm_wstrb[k][g])
-                        exp_mem[addr + k*BPB + g] = bfm_wdata[k][8*g +: 8];
+                    if (bfm_wstrb[k][g] && (k > 0 || g >= addr[1:0]))
+                        exp_mem[base_addr + k*BPB + g] = bfm_wdata[k][8*g +: 8];
         end
     endtask
 
@@ -260,8 +269,8 @@ module tb_l3_axi4;
         axi_read(23'h0005F0, 8, 2'b01);       // 连带周边背景一起校验
         if (errors == 0) $display("PASS: T3 strobe gap partial write");
 
-        //---------------- T4 非对齐单拍写读（addr 非字对齐）
-        beat_set(0, 32'hDEADBEEF, 4'b1111);
+        //---------------- T4 非对齐单拍写读（addr=0x7, 合法 AXI4 字节通道 wstrb=4'b1000）
+        beat_set(0, 32'hDEADBEEF, 4'b1000);
         exp_apply(23'h000007, 1);
         axi_write(23'h000007, 1, 2'b01);
         axi_read(23'h000004, 2, 2'b01);       // 覆盖对齐边界
@@ -282,11 +291,8 @@ module tb_l3_axi4;
             $display("[%0t] ERR wrap-write bresp=%b (exp SLVERR)", $time, bresp);
         end else
             $display("PASS: T6 wrap write returns SLVERR");
-        axi_read(23'h000A00, 2, 2'b10);       // 读 WRAP：期望 SLVERR、数据仍为背景
-        if (rresp !== 2'b10) begin
-            errors = errors + 1;
-            $display("[%0t] ERR wrap-read rresp=%b (exp SLVERR)", $time, rresp);
-        end else
+        axi_read(23'h000A00, 2, 2'b10);       // 读 WRAP：axi_read 内已校验 rresp=SLVERR & rdata=0
+        if (errors == 0)
             $display("PASS: T6 wrap read returns SLVERR");
 
         // AUDIT (tb-audit): all-zero WSTRB burst robustness -- not covered by the original TB.

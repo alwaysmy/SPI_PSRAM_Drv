@@ -16,12 +16,14 @@
 //=============================================================================================
 
 module psram_ctrl_core #(
-    parameter integer DW           = 32,    // 用户数据位宽（8 的倍数）
-    parameter integer AW           = 23,    // 字节地址位宽（8MB）
-    parameter integer BURST_BYTES  = 32,    // 单笔事务最大字节数，须为 (DW/8) 的整数倍
-    parameter integer CLK_FREQ_MHZ = 50,    // ram_clk 频率，用于 tPU 计时
-    parameter integer INIT_US      = 150,   // 上电初始化等待（datasheet tPU>=150us）
-    parameter integer INIT_RETRY   = 3      // 读ID重试次数
+    parameter integer DW              = 32,    // 用户数据位宽（8 的倍数）
+    parameter integer AW              = 23,    // 字节地址位宽（8MB）
+    parameter integer BURST_BYTES     = 32,    // 单笔事务最大字节数，须为 (DW/8) 的整数倍
+    parameter integer CLK_FREQ_MHZ    = 50,    // ram_clk 频率（MHz，CLK_FREQ_HZ==0 时生效）
+    parameter integer CLK_FREQ_HZ     = 0,     // 精确 ram_clk 频率（Hz，>0 时优先用于 tPU 向上取整）
+    parameter integer INIT_US         = 150,   // 上电初始化等待（datasheet tPU>=150us）
+    parameter integer INIT_RETRY      = 3,     // 读ID重试次数
+    parameter integer EN_ACCEPT_ORDER = 1      // 1=重叠地址按接受顺序保序（RAW/WAR），0=纯轮转
 )(
     input  wire                clk,
     input  wire                rst_n,
@@ -33,7 +35,7 @@ module psram_ctrl_core #(
     input  wire                wr_valid,
     output wire                wr_ready,
 
-    // 用户读通道：rd_req 置起（可脉冲），被接受时 rd_accept 打一拍；
+    // 用户读通道：rd_req 置起（未 rd_accept 前保持），被接受时 rd_accept 打一拍；
     // 数据稍后按序流出 ceil(rd_len/BPB) 拍，末拍高位字节无意义，用户以 rd_ready 反压
     input  wire [AW-1:0]       rd_addr,
     input  wire [$clog2(BURST_BYTES+1)-1:0] rd_len,
@@ -43,12 +45,15 @@ module psram_ctrl_core #(
     output reg                 rd_valid,
     input  wire                rd_ready,
 
-    // 状态
+    // 状态与事务完成反馈
     output reg                 init_done,
     output wire                cal_pass,     // 预留（>84MHz 训练，当前恒 1）
     output reg  [7:0]          dbg_info,     // bit0=ID校验失败锁定 bit1=PHY事务错误
     output wire                wr_full,      // 写缓冲占用（用户可做流控参考）
     output wire                rd_busy,      // 读槽位占用（从登记到数据流出）
+    output reg                 wr_done,      // 写事务在 PHY 实际完成脉冲（1 clk）
+    output reg                 wr_err,       // 对应 wr_done 的 PHY 错误标志
+    output reg                 rd_err,       // 当前流出读事务的 PHY 错误标志
 
     // ---- PHY 事务接口 ----
     output reg                 o_txn_req,
@@ -80,9 +85,17 @@ module psram_ctrl_core #(
     localparam integer BEATS = BURST_BYTES/BPB;           // 单事务最大拍数
     localparam integer BPS   = f_clog2(BPB);              // BPB 的 2 的幂
     localparam integer LEN_W = f_clog2(BURST_BYTES+1);    // 长度字段宽
-    localparam integer CW    = f_clog2(BURST_BYTES);      // 字节计数宽
-    localparam integer BW    = f_clog2(BEATS);            // 拍计数宽
-    localparam integer INIT_CYCLES = INIT_US * CLK_FREQ_MHZ;
+    localparam integer CW    = (BURST_BYTES > 1) ? f_clog2(BURST_BYTES) : 1; // 字节计数宽
+    localparam integer BW    = (BEATS > 1)       ? f_clog2(BEATS)       : 1; // 拍索引宽
+    localparam integer BCW   = f_clog2(BEATS+1);          // 拍数量宽（可表达 BEATS）
+    localparam [LEN_W-1:0] BB_W = BURST_BYTES[LEN_W-1:0];
+    // tPU 最小等待周期：按 Hz/kHz 向上取整并留 16 拍安全余量，避免整数 MHz 截断不足 150us
+    localparam integer CLK_KHZ_CEIL = (CLK_FREQ_HZ > 0)
+                                      ? ((CLK_FREQ_HZ + 999) / 1000)
+                                      : (CLK_FREQ_MHZ * 1000);
+    localparam integer INIT_CYCLES  = (INIT_US == 0)
+                                      ? 0
+                                      : (((INIT_US * CLK_KHZ_CEIL + 999) / 1000) + 16);
     localparam integer PWC_W = (INIT_CYCLES < 2) ? 1 : f_clog2(INIT_CYCLES + 1);
 
     function integer f_clog2(input integer value);
@@ -128,10 +141,14 @@ module psram_ctrl_core #(
     // 读流出（独立于事务引擎，用户不取数不阻塞写事务）
     reg                 rbuf_ready;                    // 主状态机 -> 流出FSM：数据就绪
     reg                 drain_busy;                    // 流出FSM占用 rbuf（新读事务须等待）
-    reg [BW-1:0]        rout_beat;                     // 流出拍计数
-    reg [BW-1:0]        drain_beats;                   // 本笔流出总拍数 = ceil(rq_len/BPB)
+    reg [BW-1:0]        rout_beat;                     // 流出拍索引
+    reg [BCW-1:0]       drain_beats;                   // 本笔流出总拍数 = ceil(rq_len/BPB)
 
     reg                 last_served_wr;                // 写/读轮转仲裁
+    reg                 w_reserved;                    // 写首拍接受至 PHY 完成全程保留
+    reg                 w_older;                       // 1=写早于读接受，0=读早于写接受
+    reg                 wr_txn_err_r;                  // 当前写事务 PHY 错误累计
+    reg                 rd_txn_err_r;                  // 当前读事务 PHY 错误累计
     reg                 done_latch;                    // done 可能早于最后字节到达（PHY 相关），锁存
     // 单写者方案：wbuf_full/rpend 全部由主 FSM 写；
     // 装填/登记块锁存 wreq_*/rq_*（在 wbuf_full/rslot_busy 期间保持稳定，无需二次拷贝）
@@ -224,9 +241,10 @@ module psram_ctrl_core #(
     // 第一拍携带 {wr_addr, wr_len}；装满 ceil(wlen/BPB) 拍后 wbuf_full，主状态机取走
     // [P1-fix] 末拍 wfill_done 置位当拍即拉低 wr_ready，消除 wbuf_full 晚一拍生效导致的 1 拍误接收窗口
     assign wr_ready = init_done && !wbuf_full && !wfill_done;
-    wire [LEN_W-1:0] cur_wlen = (wfill_beat == 0)
-                                ? ((wr_len == 0) ? {{(LEN_W-1){1'b0}},1'b1} : wr_len)
-                                : wreq_len;
+    wire [LEN_W-1:0] wr_len_norm = (wr_len == {LEN_W{1'b0}}) ? {{(LEN_W-1){1'b0}}, 1'b1} :
+                                   (wr_len > BB_W)           ? BB_W : wr_len;
+    wire [LEN_W-1:0] cur_wlen    = (wfill_beat == {BW{1'b0}}) ? wr_len_norm : wreq_len;
+    wire             wfill_start = init_done && wr_valid && !wbuf_full && !wfill_done && (wfill_beat == {BW{1'b0}});
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -237,9 +255,9 @@ module psram_ctrl_core #(
         end else begin
             wfill_done <= 1'b0;
             if (init_done && wr_valid && !wbuf_full && !wfill_done) begin
-                if (wfill_beat == 0) begin
+                if (wfill_beat == {BW{1'b0}}) begin
                     wreq_addr <= wr_addr;
-                    wreq_len  <= (wr_len == 0) ? {{(LEN_W-1){1'b0}},1'b1} : wr_len;  // len>=1 防呆
+                    wreq_len  <= wr_len_norm;  // 钳位至 [1, BURST_BYTES] 防呆
                 end
                 // 填充字节数达到首拍锁存的 cur_wlen（末拍允许多给的字节按 wreq_len 截断）
                 if ((wfill_beat*BPB + BPB) >= cur_wlen) begin
@@ -252,9 +270,14 @@ module psram_ctrl_core #(
     end
 
     //------------------------------------------------------------------ 用户读通道登记
-    wire rd_free = init_done && !rslot_busy;
+    wire             rd_free     = init_done && !rslot_busy;
+    wire             rd_accept_w = rd_req && rd_free;
+    wire [LEN_W-1:0] rd_len_norm = (rd_len == {LEN_W{1'b0}}) ? {{(LEN_W-1){1'b0}}, 1'b1} :
+                                   (rd_len > BB_W)           ? BB_W : rd_len;
 
-    wire drain_done = drain_busy && rd_valid && rd_ready && (rout_beat == drain_beats-1'b1);
+    wire [BCW-1:0] rout_beat_ext = {{(BCW-BW){1'b0}}, rout_beat};
+    wire           drain_done    = drain_busy && rd_valid && rd_ready &&
+                                   (rout_beat_ext == (drain_beats - {{(BCW-1){1'b0}}, 1'b1}));
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -266,9 +289,9 @@ module psram_ctrl_core #(
         end else begin
             rd_accept <= 1'b0;
             rd_rq     <= 1'b0;
-            if (rd_req && rd_free) begin
+            if (rd_accept_w) begin
                 rq_addr    <= rd_addr;
-                rq_len     <= (rd_len == 0) ? {{(LEN_W-1){1'b0}},1'b1} : rd_len;
+                rq_len     <= rd_len_norm;     // 钳位至 [1, BURST_BYTES] 防呆
                 rslot_busy <= 1'b1;
                 rd_accept  <= 1'b1;
                 rd_rq      <= 1'b1;            // 主FSM 登记 rpend（单写者）
@@ -277,6 +300,19 @@ module psram_ctrl_core #(
             end
         end
     end
+
+    //------------------------------------------------------------------ 重叠区间与接受保序判定
+    // AW+1 位半开区间 [start, start + len)，防止高位地址加法回绕
+    wire [AW:0] w_start_ext  = {1'b0, wreq_addr};
+    wire [AW:0] w_end_ext    = {1'b0, wreq_addr} + {{(AW+1-LEN_W){1'b0}}, wreq_len};
+    wire [AW:0] r_start_ext  = {1'b0, rq_addr};
+    wire [AW:0] r_end_ext    = {1'b0, rq_addr}   + {{(AW+1-LEN_W){1'b0}}, rq_len};
+    wire        addr_overlap = (w_start_ext < r_end_ext) && (r_start_ext < w_end_ext);
+
+    wire wr_blocks_rd = (EN_ACCEPT_ORDER != 0) && w_reserved && w_older && addr_overlap;
+    wire rd_blocks_wr = (EN_ACCEPT_ORDER != 0) && rpend      && !w_older && addr_overlap;
+    wire can_wr_issue = wbuf_full && !rd_blocks_wr;
+    wire can_rd_issue = rpend && !drain_busy && !wr_blocks_rd;
 
     //------------------------------------------------------------------ 主状态机（事务引擎）
     always @(posedge clk or negedge rst_n) begin
@@ -301,6 +337,13 @@ module psram_ctrl_core #(
             wsend_idx     <= {CW{1'b0}};
             rcnt          <= {CW{1'b0}};
             last_served_wr<= 1'b0;
+            w_reserved    <= 1'b0;
+            w_older       <= 1'b0;
+            wr_txn_err_r  <= 1'b0;
+            rd_txn_err_r  <= 1'b0;
+            wr_done       <= 1'b0;
+            wr_err        <= 1'b0;
+            rd_err        <= 1'b0;
             done_latch    <= 1'b0;
             rbuf_ready    <= 1'b0;
             wbuf_full     <= 1'b0;
@@ -310,7 +353,20 @@ module psram_ctrl_core #(
             idbuf[1]      <= 8'd0;
         end else begin
             rbuf_ready  <= 1'b0;
-            // 单写者：wbuf_full/rpend 只在本块翻转
+            wr_done     <= 1'b0;
+            // 单写者：wbuf_full/w_reserved/w_older/rpend 只在本块翻转
+            if (wfill_start)
+                w_reserved <= 1'b1;
+            else if (state == S_WDONE && (i_txn_done || done_latch))
+                w_reserved <= 1'b0;
+
+            if (wfill_start && rd_accept_w)
+                w_older <= 1'b1;                   // 同拍同时接受：写优先
+            else if (wfill_start)
+                w_older <= !(rpend || rd_rq);      // 已有读在途则读更早，否则写更早
+            else if (rd_accept_w)
+                w_older <= (w_reserved || wbuf_full || wfill_done); // 已有写在途则写更早
+
             if (wfill_done)
                 wbuf_full <= 1'b1;
             else if (state == S_WDONE && (i_txn_done || done_latch))
@@ -451,22 +507,22 @@ module psram_ctrl_core #(
                     state      <= S_IDLE;
                 end
 
-                //------------------------------------------------ 空闲/仲裁（写读轮转；读须等流出完）
+                //------------------------------------------------ 空闲/仲裁（重叠保序 + 非重叠轮转）
                 S_IDLE: begin
-                    if (wbuf_full && (!rpend || !last_served_wr)) begin
+                    if (can_wr_issue && (!can_rd_issue || !last_served_wr)) begin
                         o_txn_wr   <= 1'b1;
                         o_txn_cmd  <= CMD_QWR;
-                        o_txn_addr <= wreq_addr;
-                        o_txn_len  <= wreq_len;
+                        o_txn_addr <= {{(24-AW){1'b0}}, wreq_addr};
+                        o_txn_len  <= {{(16-LEN_W){1'b0}}, wreq_len};
                         o_txn_req  <= 1'b1;
                         wsend_idx  <= {CW{1'b0}};
                         last_served_wr <= 1'b1;
                         state      <= S_WREQ;
-                    end else if (rpend && !drain_busy) begin
+                    end else if (can_rd_issue) begin
                         o_txn_wr   <= 1'b0;
                         o_txn_cmd  <= CMD_QRD;
-                        o_txn_addr <= rq_addr;
-                        o_txn_len  <= rq_len;
+                        o_txn_addr <= {{(24-AW){1'b0}}, rq_addr};
+                        o_txn_len  <= {{(16-LEN_W){1'b0}}, rq_len};
                         o_txn_req  <= 1'b1;
                         rcnt       <= {CW{1'b0}};
                         last_served_wr <= 1'b0;
@@ -480,11 +536,14 @@ module psram_ctrl_core #(
                     o_wbyte       <= wbuf_rd_byte;
                     o_wbyte_valid <= 1'b1;
                     wsend_idx     <= {CW{1'b0}};
+                    wr_txn_err_r  <= 1'b0;
                     state         <= S_WSEND;
                 end
                 S_WSEND: begin
                     if (i_txn_done)
                         done_latch <= 1'b1;
+                    if (i_txn_err)
+                        wr_txn_err_r <= 1'b1;
                     if (i_wbyte_ready) begin
                         if (wsend_idx == wreq_len-1'b1) begin
                             o_wbyte_valid <= 1'b0;
@@ -495,20 +554,29 @@ module psram_ctrl_core #(
                         end
                     end
                 end
-                S_WDONE: if (i_txn_done || done_latch) begin
-                    done_latch <= 1'b0;    // wbuf_full 由本块顶部统一翻转
-                    state      <= S_IDLE;
+                S_WDONE: begin
+                    if (i_txn_err)
+                        wr_txn_err_r <= 1'b1;
+                    if (i_txn_done || done_latch) begin
+                        done_latch <= 1'b0;    // wbuf_full/w_reserved 由本块顶部统一翻转
+                        wr_done    <= 1'b1;
+                        wr_err     <= wr_txn_err_r || i_txn_err;
+                        state      <= S_IDLE;
+                    end
                 end
 
                 //------------------------------------------------ 读事务
                 S_RREQ: if (i_txn_gnt) begin
                     o_txn_req     <= 1'b0;
                     o_rbyte_ready <= 1'b1;
+                    rd_txn_err_r  <= 1'b0;
                     state         <= S_RRECV;
                 end
                 S_RRECV: begin
                     if (i_txn_done)
                         done_latch <= 1'b1;
+                    if (i_txn_err)
+                        rd_txn_err_r <= 1'b1;
                     if (i_rbyte_valid) begin
                         rcnt <= rcnt + 1'b1;
                         if (rcnt == rq_len-1'b1) begin
@@ -517,10 +585,15 @@ module psram_ctrl_core #(
                         end
                     end
                 end
-                S_RDONE: if (i_txn_done || done_latch) begin
-                    done_latch  <= 1'b0;       // rpend 由本块顶部统一翻转
-                    rbuf_ready  <= 1'b1;       // 交给流出 FSM；事务引擎即刻可服务下一笔
-                    state      <= S_IDLE;
+                S_RDONE: begin
+                    if (i_txn_err)
+                        rd_txn_err_r <= 1'b1;
+                    if (i_txn_done || done_latch) begin
+                        done_latch <= 1'b0;       // rpend 由本块顶部统一翻转
+                        rd_err     <= rd_txn_err_r || i_txn_err;
+                        rbuf_ready <= 1'b1;       // 交给流出 FSM；事务引擎即刻可服务下一笔
+                        state      <= S_IDLE;
+                    end
                 end
 
                 //------------------------------------------------ init 失败锁定
@@ -535,22 +608,23 @@ module psram_ctrl_core #(
 
     //------------------------------------------------------------------ 读流出 FSM（独立：不取数不阻塞写事务）
     // rbuf_ready 脉冲启动；rslot_busy 由本块在流出完毕时释放
+    wire [LEN_W:0] rq_len_pad = {1'b0, rq_len} + BPB - 1;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rd_valid    <= 1'b0;
             rd_data     <= {DW{1'b0}};
             rout_beat   <= {BW{1'b0}};
-            drain_beats <= {BW{1'b0}};
+            drain_beats <= {BCW{1'b0}};
             drain_busy  <= 1'b0;
         end else begin
             if (rbuf_ready && !drain_busy) begin
-                drain_beats <= (rq_len + BPB - 1) >> BPS;  // ceil(rq_len/BPB)
+                drain_beats <= rq_len_pad[LEN_W:BPS];      // ceil(rq_len/BPB)，完整 BCW 位不截断
                 rout_beat   <= {BW{1'b0}};
                 rd_data     <= rbuf_rd_word;
                 rd_valid    <= 1'b1;
                 drain_busy  <= 1'b1;
             end else if (drain_busy && rd_valid && rd_ready) begin
-                if (rout_beat == drain_beats-1'b1) begin
+                if (rout_beat_ext == (drain_beats - {{(BCW-1){1'b0}}, 1'b1})) begin
                     rd_valid   <= 1'b0;
                     drain_busy <= 1'b0;                // 槽位释放由登记块按 drain_done 完成
                 end else begin

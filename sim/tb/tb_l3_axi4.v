@@ -24,6 +24,7 @@ module tb_l3_axi4;
     reg  [3:0]        awid = 4'h5;
     reg  [AW-1:0]     awaddr;
     reg  [7:0]        awlen;
+    reg  [2:0]        awsize = 3'd2;
     reg  [1:0]        awburst = 2'b01;   // INCR
     reg               awvalid = 1'b0;
     wire              awready;
@@ -40,6 +41,7 @@ module tb_l3_axi4;
     reg  [3:0]        arid = 4'h6;
     reg  [AW-1:0]     araddr;
     reg  [7:0]        arlen;
+    reg  [2:0]        arsize = 3'd2;
     reg  [1:0]        arburst = 2'b01;
     reg               arvalid = 1'b0;
     wire              arready;
@@ -62,11 +64,11 @@ module tb_l3_axi4;
         .DATA_WIDTH(DW), .ADDR_WIDTH(AW), .ID_WIDTH(4), .BURST_BYTES(BB), .CLK_FREQ_MHZ(50)
     ) dut (
         .clk(clk), .rst_n(rst_n),
-        .awid(awid), .awaddr(awaddr), .awlen(awlen), .awburst(awburst),
+        .awid(awid), .awaddr(awaddr), .awlen(awlen), .awsize(awsize), .awburst(awburst),
         .awvalid(awvalid), .awready(awready),
         .wdata(wdata), .wstrb(wstrb), .wlast(wlast), .wvalid(wvalid), .wready(wready),
         .bid(bid), .bresp(bresp), .bvalid(bvalid), .bready(bready),
-        .arid(arid), .araddr(araddr), .arlen(arlen), .arburst(arburst),
+        .arid(arid), .araddr(araddr), .arlen(arlen), .arsize(arsize), .arburst(arburst),
         .arvalid(arvalid), .arready(arready),
         .rid(rid), .rdata(rdata), .rresp(rresp), .rlast(rlast), .rvalid(rvalid), .rready(rready),
         .init_done(init_done), .cal_pass(cal_pass), .dbg_info(dbg_info),
@@ -86,12 +88,11 @@ module tb_l3_axi4;
         .dbg_cmd(), .dbg_cmd_valid()
     );
 
-    //------------------------------------------------------------------ 期望模型（字节粒度）
+    //------------------------------------------------------------------ 期望模型（字节粒度，严格 AXI4 车道）
     reg [7:0] exp_mem [0:1<<17];
     integer errors = 0;
     integer i, b;
 
-    // AXI 写数据/strobe 供数数组
     reg [DW-1:0]   bfm_wdata [0:255];
     reg [BPB-1:0]  bfm_wstrb [0:255];
 
@@ -102,12 +103,22 @@ module tb_l3_axi4;
         end
     endtask
 
+    function [22:0] f_next_addr(input [22:0] a, input [2:0] sz);
+        begin
+            case (sz)
+                3'd0:    f_next_addr = a + 23'd1;
+                3'd1:    f_next_addr = {a[22:1], 1'b0} + 23'd2;
+                default: f_next_addr = {a[22:2], 2'b00} + 23'd4;
+            endcase
+        end
+    endfunction
+
     //------------------------------------------------------------------ AXI BFM
-    task axi_write(input [22:0] addr, input integer nbeats, input [1:0] burst);
+    task axi_write_sz(input [22:0] addr, input integer nbeats, input [2:0] sz, input [1:0] burst, input [1:0] exp_resp);
         integer k;
         begin
             @(negedge clk);
-            awvalid = 1'b1; awaddr = addr; awlen = nbeats-1; awburst = burst;
+            awvalid = 1'b1; awaddr = addr; awlen = nbeats-1; awsize = sz; awburst = burst;
             while (awready !== 1'b1) @(negedge clk);
             @(negedge clk);
             awvalid = 1'b0;
@@ -122,25 +133,35 @@ module tb_l3_axi4;
 
             bready = 1'b1;
             while (bvalid !== 1'b1) @(negedge clk);
-            if (burst == 2'b01 && bresp !== 2'b00) begin
+            if (bresp !== exp_resp) begin
                 errors = errors + 1;
-                $display("[%0t] ERR bresp=%b (exp OKAY)", $time, bresp);
+                $display("[%0t] ERR bresp=%b (exp %b)", $time, bresp, exp_resp);
             end
             @(negedge clk);
             bready = 1'b0;
         end
     endtask
 
-    task axi_read(input [22:0] addr, input integer nbeats, input [1:0] burst);
+    task axi_write(input [22:0] addr, input integer nbeats, input [1:0] burst);
+        begin
+            axi_write_sz(addr, nbeats, 3'd2, burst, (burst == 2'b01) ? 2'b00 : 2'b10);
+        end
+    endtask
+
+    task axi_read_sz(input [22:0] addr, input integer nbeats, input [2:0] sz, input [1:0] burst, input [1:0] exp_resp);
         integer k, g;
+        reg [22:0] cur_a, word_base;
         reg [7:0] eb;
+        integer nbytes, lane_lo, lane_hi;
         begin
             @(negedge clk);
-            arvalid = 1'b1; araddr = addr; arlen = nbeats-1; arburst = burst;
+            arvalid = 1'b1; araddr = addr; arlen = nbeats-1; arsize = sz; arburst = burst;
             while (arready !== 1'b1) @(negedge clk);
             @(negedge clk);
             arvalid = 1'b0;
 
+            cur_a  = addr;
+            nbytes = (1 << sz);
             rready = 1'b1;
             for (k = 0; k < nbeats; k = k + 1) begin
                 while (rvalid !== 1'b1) @(negedge clk);
@@ -148,12 +169,27 @@ module tb_l3_axi4;
                     errors = errors + 1;
                     $display("[%0t] ERR rid=%0h (exp 6)", $time, rid);
                 end
-                for (g = 0; g < BPB; g = g + 1) begin
-                    eb = exp_mem[addr + k*BPB + g];
-                    if (rdata[8*g +: 8] !== eb) begin
+                if (rresp !== exp_resp) begin
+                    errors = errors + 1;
+                    $display("[%0t] ERR rresp=%b (exp %b)", $time, rresp, exp_resp);
+                end
+                if (exp_resp == 2'b00) begin
+                    word_base = {cur_a[22:2], 2'b00};
+                    lane_lo   = cur_a[1:0];
+                    lane_hi   = ((cur_a & ~(nbytes - 1)) + nbytes - 1) & 3;
+                    for (g = lane_lo; g <= lane_hi; g = g + 1) begin
+                        eb = exp_mem[word_base + g];
+                        if (rdata[8*g +: 8] !== eb) begin
+                            errors = errors + 1;
+                            $display("[%0t] ERR rd a=%06h beat=%0d lane=%0d got=%02h exp=%02h",
+                                     $time, word_base + g, k, g, rdata[8*g +: 8], eb);
+                        end
+                    end
+                    cur_a = f_next_addr(cur_a, sz);
+                end else begin
+                    if (rdata !== 32'd0) begin
                         errors = errors + 1;
-                        $display("[%0t] ERR rd a=%06h+%0d got=%02h exp=%02h",
-                                 $time, addr, k*BPB+g, rdata[8*g +: 8], eb);
+                        $display("[%0t] ERR bad-rd rdata=%08h (exp 0)", $time, rdata);
                     end
                 end
                 if (k == nbeats-1 && rlast !== 1'b1) begin
@@ -166,14 +202,31 @@ module tb_l3_axi4;
         end
     endtask
 
-    // 期望侧：按 strb 应用一次 AXI 写
-    task exp_apply(input [22:0] addr, input integer nbeats);
-        integer k, g;
+    task axi_read(input [22:0] addr, input integer nbeats, input [1:0] burst);
         begin
-            for (k = 0; k < nbeats; k = k + 1)
+            axi_read_sz(addr, nbeats, 3'd2, burst, (burst == 2'b01) ? 2'b00 : 2'b10);
+        end
+    endtask
+
+    // 期望侧：严格按 AXI4 总线对齐基址 + WSTRB 应用写
+    task exp_apply_sz(input [22:0] addr, input integer nbeats, input [2:0] sz);
+        integer k, g;
+        reg [22:0] cur_a, word_base;
+        begin
+            cur_a = addr;
+            for (k = 0; k < nbeats; k = k + 1) begin
+                word_base = {cur_a[22:2], 2'b00};
                 for (g = 0; g < BPB; g = g + 1)
                     if (bfm_wstrb[k][g])
-                        exp_mem[addr + k*BPB + g] = bfm_wdata[k][8*g +: 8];
+                        exp_mem[word_base + g] = bfm_wdata[k][8*g +: 8];
+                cur_a = f_next_addr(cur_a, sz);
+            end
+        end
+    endtask
+
+    task exp_apply(input [22:0] addr, input integer nbeats);
+        begin
+            exp_apply_sz(addr, nbeats, 3'd2);
         end
     endtask
 
@@ -187,7 +240,6 @@ module tb_l3_axi4;
         end
     endtask
 
-    // 载入 BFM 数组：数据=种子模式，全 strb
     task beats_fill(input integer nbeats, input [7:0] seed, input [3:0] strb);
         integer k, g;
         reg [31:0] v;
@@ -220,7 +272,7 @@ module tb_l3_axi4;
         end
         $display("PASS: init done");
 
-        //---------------- 背景预填 0x000000-0x000FFF（空洞字节读回背景而非 x）
+        //---------------- 背景预填 0x000000-0x000FFF
         for (i = 0; i < 64; i = i + 1) begin
             beats_fill_const(16, 8'h5A);
             exp_apply(i*64, 16);
@@ -235,14 +287,6 @@ module tb_l3_axi4;
         axi_read(23'h000000, 1, 2'b01);
         if (errors == 0) $display("PASS: T1 single beat write/read");
 
-        //---------------- 背景铺底 256B（8 x 16 拍->直接 2 笔 16 拍）
-        beats_fill(16, 8'h20, 4'b1111);
-        exp_apply(23'h000100, 16);
-        axi_write(23'h000100, 16, 2'b01);
-        beats_fill(16, 8'h60, 4'b1111);
-        exp_apply(23'h000180, 16);
-        axi_write(23'h000180, 16, 2'b01);
-
         //---------------- T2 16 拍 64B（跨 core 字节段）写读
         beats_fill(16, 8'h40, 4'b1111);
         exp_apply(23'h000400, 16);
@@ -250,44 +294,69 @@ module tb_l3_axi4;
         axi_read(23'h000400, 16, 2'b01);
         if (errors == 0) $display("PASS: T2 64B burst across segments");
 
-        //---------------- T3 strb 空洞部分写（beat1 空洞在中间 -> 字节段拆分）
+        //---------------- T3 strb 空洞部分写（免读改写）
         beat_set(0, 32'h11223344, 4'b1111);
-        beat_set(1, 32'h55667788, 4'b0101);   // 空洞：bit1,bit3
-        beat_set(2, 32'h99AABBCC, 4'b0011);   // 跨拍连续段（与 beat2 前 2 字节）
+        beat_set(1, 32'h55667788, 4'b0101);
+        beat_set(2, 32'h99AABBCC, 4'b0011);
         exp_apply(23'h000600, 3);
         axi_write(23'h000600, 3, 2'b01);
         axi_read(23'h000600, 3, 2'b01);
-        axi_read(23'h0005F0, 8, 2'b01);       // 连带周边背景一起校验
+        axi_read(23'h0005F0, 8, 2'b01);
         if (errors == 0) $display("PASS: T3 strobe gap partial write");
 
-        //---------------- T4 非对齐单拍写读（addr 非字对齐）
-        beat_set(0, 32'hDEADBEEF, 4'b1111);
-        exp_apply(23'h000007, 1);
-        axi_write(23'h000007, 1, 2'b01);
-        axi_read(23'h000004, 2, 2'b01);       // 覆盖对齐边界
-        if (errors == 0) $display("PASS: T4 unaligned single beat");
+        //---------------- T4 合法非对齐首拍（Arm IHI0022H: addr=0x7, SIZE=2 -> 仅 lane3 有效; beat1 -> 0x8..0xB）
+        beat_set(0, 32'hDE000000, 4'b1000);
+        beat_set(1, 32'hCAFEBABE, 4'b1111);
+        exp_apply_sz(23'h000007, 2, 3'd2);
+        axi_write_sz(23'h000007, 2, 3'd2, 2'b01, 2'b00);
+        axi_read_sz(23'h000007, 2, 3'd2, 2'b01, 2'b00);
+        axi_read(23'h000004, 2, 2'b01);
+        if (errors == 0) $display("PASS: T4 legal unaligned INCR write/read");
 
-        //---------------- T5 读跨 chunk（48B > 32B：2 次 core 读）
+        //---------------- T5 读跨 chunk（48B > 32B）
         beats_fill(8, 8'h80, 4'b1111);
         exp_apply(23'h000900, 8);
         axi_write(23'h000900, 8, 2'b01);
-        axi_read(23'h0008F0, 12, 2'b01);      // 从前面跨进来
+        axi_read(23'h0008F0, 12, 2'b01);
         if (errors == 0) $display("PASS: T5 read across chunks");
 
-        //---------------- T6 WRAP -> SLVERR
+        //---------------- T6 WRAP -> SLVERR 且不访问 core
         beats_fill(2, 8'hF0, 4'b1111);
-        axi_write(23'h000A00, 2, 2'b10);      // 写 WRAP：期望 SLVERR、数据不落
-        if (bresp !== 2'b10) begin
-            errors = errors + 1;
-            $display("[%0t] ERR wrap-write bresp=%b (exp SLVERR)", $time, bresp);
-        end else
-            $display("PASS: T6 wrap write returns SLVERR");
-        axi_read(23'h000A00, 2, 2'b10);       // 读 WRAP：期望 SLVERR、数据仍为背景
-        if (rresp !== 2'b10) begin
-            errors = errors + 1;
-            $display("[%0t] ERR wrap-read rresp=%b (exp SLVERR)", $time, rresp);
-        end else
-            $display("PASS: T6 wrap read returns SLVERR");
+        axi_write(23'h000A00, 2, 2'b10);
+        axi_read(23'h000A00, 2, 2'b10);
+        axi_read(23'h000A00, 2, 2'b01);        // 确认原数据未受 WRAP 写污染
+        if (errors == 0) $display("PASS: T6 WRAP write/read returns SLVERR cleanly");
+
+        //---------------- T7 四车道单字节写读（AWSIZE/ARSIZE=0，防 0x1001 写到 0x1002 的静默损坏）
+        beat_set(0, 32'h00000011, 4'b0001); exp_apply_sz(23'h000B00, 1, 3'd0); axi_write_sz(23'h000B00, 1, 3'd0, 2'b01, 2'b00);
+        beat_set(0, 32'h00002200, 4'b0010); exp_apply_sz(23'h000B01, 1, 3'd0); axi_write_sz(23'h000B01, 1, 3'd0, 2'b01, 2'b00);
+        beat_set(0, 32'h00330000, 4'b0100); exp_apply_sz(23'h000B02, 1, 3'd0); axi_write_sz(23'h000B02, 1, 3'd0, 2'b01, 2'b00);
+        beat_set(0, 32'h44000000, 4'b1000); exp_apply_sz(23'h000B03, 1, 3'd0); axi_write_sz(23'h000B03, 1, 3'd0, 2'b01, 2'b00);
+        axi_read_sz(23'h000B00, 1, 3'd0, 2'b01, 2'b00);
+        axi_read_sz(23'h000B01, 1, 3'd0, 2'b01, 2'b00);
+        axi_read_sz(23'h000B02, 1, 3'd0, 2'b01, 2'b00);
+        axi_read_sz(23'h000B03, 1, 3'd0, 2'b01, 2'b00);
+        axi_read(23'h000B00, 1, 2'b01);
+        if (errors == 0) $display("PASS: T7 4-lane single-byte narrow write/read");
+
+        //---------------- T8 多拍 16-bit 窄 INCR 突发（AWSIZE/ARSIZE=1, 4 beats = 8B）
+        beat_set(0, 32'h0000A1B1, 4'b0011);
+        beat_set(1, 32'hC2D20000, 4'b1100);
+        beat_set(2, 32'h0000E3F3, 4'b0011);
+        beat_set(3, 32'h14240000, 4'b1100);
+        exp_apply_sz(23'h000C00, 4, 3'd1);
+        axi_write_sz(23'h000C00, 4, 3'd1, 2'b01, 2'b00);
+        axi_read_sz(23'h000C00, 4, 3'd1, 2'b01, 2'b00);
+        axi_read(23'h000C00, 2, 2'b01);
+        if (errors == 0) $display("PASS: T8 multi-beat 16-bit narrow INCR write/read");
+
+        //---------------- T9 保留区 [0x7FFC00, 0x800000) 与非法 SIZE 拦截
+        beat_set(0, 32'hBAD0_BAD0, 4'b1111);
+        axi_write_sz(23'h7FFC00, 1, 3'd2, 2'b01, 2'b10);
+        axi_read_sz (23'h7FFC00, 1, 3'd2, 2'b01, 2'b10);
+        axi_write_sz(23'h7FFBF8, 4, 3'd2, 2'b01, 2'b10);  // 跨入保留区边界
+        axi_write_sz(23'h000100, 1, 3'd3, 2'b01, 2'b10);  // SIZE=3 (>4B) 非法
+        if (errors == 0) $display("PASS: T9 reserved-region & illegal-size guard");
 
         if (errors == 0) $display("\n==== L3-AXI4 ALL PASS ====\n");
         else $display("\n==== L3-AXI4 FAIL: %0d errors ====\n", errors);

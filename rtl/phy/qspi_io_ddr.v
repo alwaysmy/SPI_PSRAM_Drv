@@ -64,11 +64,9 @@ module qspi_io_ddr (
             sck_r <= oddr_d2_lat;
     end
 
-    always @(posedge rx_clk or negedge rst_n) begin
-        if (!rst_n)
-            din_r <= 4'b0000;
-        else
-            din_r <= io;
+    // RX IOB 寄存器无异步复位（rx_clk 可能相对 clk 相移，避免跨时钟域复位 recovery/removal 违例）
+    always @(posedge rx_clk) begin
+        din_r <= io;
     end
 
     assign sclk_o = sck_r;
@@ -111,11 +109,9 @@ module qspi_io_ddr (
         end
     end
 
-    always @(posedge rx_clk or negedge rst_n) begin
-        if (!rst_n)
-            din_r <= 4'b0000;
-        else
-            din_r <= din_pad;
+    // RX IOB 寄存器无异步复位（rx_clk 可独立相移，由上层 cap_fire 门控有效窗口）
+    always @(posedge rx_clk) begin
+        din_r <= din_pad;
     end
 
     assign csn_o = csn_r;

@@ -67,7 +67,7 @@ module tb_usb_bridge_host;
     wire          csn, sclk;
     wire [3:0]    io;
 
-    psram_usb_bridge #(.AW(AW)) u_bridge (
+    psram_usb_bridge #(.AW(AW), .BURST_BYTES(BB)) u_bridge (
         .bus_clk(clk), .rst_n(rst_n),
         .w_wren(w_wren), .w_data(w_data), .w_full(w_full), .w_open(w_open),
         .r_rden(r_rden), .r_data(r_data), .r_empty(r_empty), .r_eof(r_eof), .r_open(r_open),

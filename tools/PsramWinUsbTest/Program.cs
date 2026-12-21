@@ -479,34 +479,22 @@ class Program
         return drained;
     }
 
-    static int VerifyData(byte[] written, byte[] readBack)
+    static int VerifyData(byte[] written, byte[] readBack, int span)
     {
         int size = readBack.Length;
-        int baseOff = (written.Length > CHIP_BYTES) ? (written.Length - CHIP_BYTES) : 0;
         int mismatches = 0;
         for (int i = 0; i < size; i++)
         {
-            byte exp = (written.Length > CHIP_BYTES) ? written[baseOff + (i % CHIP_BYTES)] : written[i];
+            int addr = i % span;
+            int lastIdx = (addr < written.Length)
+                ? (((written.Length - 1 - addr) / span) * span + addr)
+                : addr;
+            byte exp = written[lastIdx];
             if (readBack[i] != exp)
             {
                 if (mismatches < 8)
-                    Console.WriteLine($"  MISMATCH @0x{i:X7}: got=0x{readBack[i]:X2} exp=0x{exp:X2}");
+                    Console.WriteLine($"  MISMATCH @0x{i:X7} (addr=0x{addr:X6}): got=0x{readBack[i]:X2} exp=0x{exp:X2}");
                 mismatches++;
-            }
-        }
-        if (mismatches > 0)
-        {
-            // Check if expected byte[0..7] appears shifted in readBack (stale IN buffer diagnostic)
-            byte e0 = written[baseOff + 0], e1 = written[baseOff + 1], e2 = written[baseOff + 2], e3 = written[baseOff + 3];
-            byte e4 = written[baseOff + 4], e5 = written[baseOff + 5], e6 = written[baseOff + 6], e7 = written[baseOff + 7];
-            for (int off = 1; off < Math.Min(size - 8, 65536); off++)
-            {
-                if (readBack[off] == e0 && readBack[off+1] == e1 && readBack[off+2] == e2 && readBack[off+3] == e3 &&
-                    readBack[off+4] == e4 && readBack[off+5] == e5 && readBack[off+6] == e6 && readBack[off+7] == e7)
-                {
-                    Console.WriteLine($"  [DIAG] Expected start pattern found in readBack at offset +0x{off:X} ({off} bytes)!");
-                    break;
-                }
             }
         }
         return mismatches;
@@ -577,10 +565,18 @@ class Program
             byte tst   = ReadDbgReg(0x01);
             byte dinfo = ReadDbgReg(0x02);
             byte flags = ReadDbgReg(0x03);
-            byte mfid  = ReadDbgReg(0x04);
-            byte kgd   = ReadDbgReg(0x05);
-            byte ltssm = ReadDbgReg(0x30);
-            Console.WriteLine($"FPGA DBG: magic=0x{magic:X2} (exp 0xA6) tst={tst} (6=PASS) dbg_info=0x{dinfo:X2} flags=0x{flags:X2} ID={mfid:X2}:{kgd:X2} LTSSM={ltssm}");
+            byte mfid    = ReadDbgReg(0x04);
+            byte kgd     = ReadDbgReg(0x05);
+            byte clkMhz  = ReadDbgReg(0x08);
+            byte calLen  = ReadDbgReg(0x09);
+            byte calCtr  = ReadDbgReg(0x0A);
+            byte calStat = ReadDbgReg(0x0B);
+            byte ltssm   = ReadDbgReg(0x30);
+            int userSpan = (calStat != 0xEE) ? (8 * 1024 * 1024 - 1024) : (8 * 1024 * 1024);
+            string calStr = (calStat != 0xEE)
+                ? $" clk={clkMhz}MHz cal_win={calLen}/56 ({calLen * 360.0 / 56.0:F1}deg) ctr={calCtr} cal_stat=0x{calStat:X2} span=0x{userSpan:X6}"
+                : $" span=0x{userSpan:X6}";
+            Console.WriteLine($"FPGA DBG: magic=0x{magic:X2} (exp 0xA6) tst={tst} (6=PASS) dbg_info=0x{dinfo:X2} flags=0x{flags:X2} ID={mfid:X2}:{kgd:X2} LTSSM={ltssm}{calStr}");
             if (magic != 0xA6 || tst != 6)
                 throw new Exception($"FPGA self-test/magic check failed: magic=0x{magic:X2} tst={tst}");
 
@@ -621,7 +617,7 @@ class Program
                     Thread.Sleep(2);
                     DrainInPipe();
 
-                    int errs = VerifyData(txBuf, rxBuf);
+                    int errs = VerifyData(txBuf, rxBuf, userSpan);
                     double wMBs = totalBytes / swW.Elapsed.TotalSeconds / 1e6;
                     double rMBs = totalBytes / swR.Elapsed.TotalSeconds / 1e6;
                     string line = $"[Round {r + 1}/{rounds}] {szMiB} MiB: {(errs == 0 ? "PASS" : $"FAIL({errs} errs)")} | WR {wMBs:F2} MB/s ({swW.ElapsedMilliseconds} ms) | RD {rMBs:F2} MB/s ({swR.ElapsedMilliseconds} ms, urbs={urbs}, short={shortUrbs})";

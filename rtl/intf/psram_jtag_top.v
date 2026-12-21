@@ -104,11 +104,11 @@ module psram_jtag_top (
         .CLK_FREQ_MHZ (125)          // 真实 clk100 = 125MHz（见 MMCM 注释）
     ) u_psram (
         .clk(clk100), .rst_n(rst_n),
-        .awid(m_awid), .awaddr(m_awaddr[22:0]), .awlen(m_awlen), .awburst(m_awburst),
+        .awid(m_awid), .awaddr(m_awaddr[22:0]), .awlen(m_awlen), .awsize(m_awsize), .awburst(m_awburst),
         .awvalid(m_awvalid), .awready(m_awready),
         .wdata(m_wdata), .wstrb(m_wstrb), .wlast(m_wlast), .wvalid(m_wvalid), .wready(m_wready),
         .bid(m_bid), .bresp(m_bresp), .bvalid(m_bvalid), .bready(m_bready),
-        .arid(m_arid), .araddr(m_araddr[22:0]), .arlen(m_arlen), .arburst(m_arburst),
+        .arid(m_arid), .araddr(m_araddr[22:0]), .arlen(m_arlen), .arsize(m_arsize), .arburst(m_arburst),
         .arvalid(m_arvalid), .arready(m_arready),
         .rid(m_rid), .rdata(m_rdata), .rresp(m_rresp), .rlast(m_rlast),
         .rvalid(m_rvalid), .rready(m_rready),

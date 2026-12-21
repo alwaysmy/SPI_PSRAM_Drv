@@ -16,6 +16,7 @@ module psram_native_wrap #(
     parameter integer AW           = 23,    // 字节地址位宽（8MB）
     parameter integer BURST_BYTES  = 32,    // 单笔最大字节数（DW/8 的倍数）
     parameter integer CLK_FREQ_MHZ = 50,
+    parameter integer CLK_FREQ_HZ  = 0,     // 非零时优先生效（如 131250000）
     parameter integer INIT_US      = 150,
     parameter integer INIT_RETRY   = 3
 )(
@@ -69,6 +70,7 @@ module psram_native_wrap #(
         .AW           (AW),
         .BURST_BYTES  (BURST_BYTES),
         .CLK_FREQ_MHZ (CLK_FREQ_MHZ),
+        .CLK_FREQ_HZ  (CLK_FREQ_HZ),
         .INIT_US      (INIT_US),
         .INIT_RETRY   (INIT_RETRY)
     ) u_core (

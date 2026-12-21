@@ -5,21 +5,23 @@
 #=================================================================================================
 set TAG           [lindex $argv 0]
 set PSRAM_CLK_MHZ [lindex $argv 1]
-set MMCM_MULT_F   [lindex $argv 2]
-set MMCM_DIV_F    [lindex $argv 3]
+set MMCM_MULT_F   [expr {int([lindex $argv 2])}]
+set MMCM_DIV_F    [expr {int([lindex $argv 3])}]
 set RX_EXTRA_CYC  [lindex $argv 4]
 set EN_ST         [lindex $argv 5]
 set EN_DBG        [lindex $argv 6]
-set USE_DDR_PHY   [expr {$argc > 7 ? [lindex $argv 7] : 0}]
-set RX_CLK_PHASE  [expr {$argc > 8 ? [lindex $argv 8] : 0.000}]
-set MMCM_RX_DIV   [expr {$argc > 9 ? [lindex $argv 9] : 6}]
-set PART          "xc7a35tcsg325-2"
+set USE_DDR_PHY      [expr {$argc > 7 ? [lindex $argv 7] : 1}]
+set RX_CLK_PHASE     [expr {$argc > 8 ? int([lindex $argv 8]) : 135}]
+set MMCM_RX_DIV      [expr {$argc > 9 ? [lindex $argv 9] : 0}]
+set PSRAM_CLK_HZ     [expr {$argc > 10 ? [lindex $argv 10] : 0}]
+set ENABLE_PHASE_CAL [expr {$argc > 11 ? [lindex $argv 11] : 1}]
+set PART             "xc7a35tcsg325-2"
 
 set PRJ_DIR  [file normalize [file join [file dirname [info script]] .. ..]]
 set PRJ_PATH "$PRJ_DIR/build/exp_${TAG}_prj"
 set RPT_DIR  "$PRJ_DIR/build/exp_${TAG}_reports"
 file mkdir $RPT_DIR
-puts "EXP TAG=$TAG CLK=$PSRAM_CLK_MHZ MULT=$MMCM_MULT_F DIV=$MMCM_DIV_F RX_EXTRA=$RX_EXTRA_CYC EN_ST=$EN_ST EN_DBG=$EN_DBG DDR=$USE_DDR_PHY RX_PH=$RX_CLK_PHASE"
+puts "EXP TAG=$TAG CLK=$PSRAM_CLK_MHZ HZ=$PSRAM_CLK_HZ MULT=$MMCM_MULT_F DIV=$MMCM_DIV_F RX_EXTRA=$RX_EXTRA_CYC EN_ST=$EN_ST EN_DBG=$EN_DBG DDR=$USE_DDR_PHY RX_PH=$RX_CLK_PHASE CAL=$ENABLE_PHASE_CAL"
 
 create_project "exp_${TAG}_prj" $PRJ_PATH -part $PART -force
 
@@ -109,6 +111,7 @@ set_property USED_IN_IMPLEMENTATION true [get_files [list $cdc_base_tcl $cdc_tcl
 set_property top psram_usb3ip_fast80_top [current_fileset]
 set_property generic [list \
   "PSRAM_CLK_MHZ=$PSRAM_CLK_MHZ" \
+  "PSRAM_CLK_HZ=$PSRAM_CLK_HZ" \
   "MMCM_MULT_F=$MMCM_MULT_F" \
   "MMCM_DIV_F=$MMCM_DIV_F" \
   "RX_EXTRA_CYC=$RX_EXTRA_CYC" \
@@ -117,6 +120,7 @@ set_property generic [list \
   "USE_DDR_PHY=$USE_DDR_PHY" \
   "RX_CLK_PHASE=$RX_CLK_PHASE" \
   "MMCM_RX_DIV=$MMCM_RX_DIV" \
+  "ENABLE_PHASE_CAL=$ENABLE_PHASE_CAL" \
 ] [current_fileset]
 update_compile_order -fileset sources_1
 
@@ -141,7 +145,14 @@ report_timing_summary -file "$RPT_DIR/timing_summary.rpt"
 report_utilization -file "$RPT_DIR/utilization.rpt"
 report_utilization -hierarchical -file "$RPT_DIR/utilization_hier.rpt"
 report_drc -file "$RPT_DIR/drc.rpt"
+report_cdc -file "$RPT_DIR/cdc.rpt"
 
 set WNS [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -setup]]
 set WHS [get_property SLACK [get_timing_paths -max_paths 1 -nworst 1 -hold]]
-puts "EXP_RESULT TAG=$TAG WNS=$WNS WHS=$WHS BIT=[file join $PRJ_PATH exp_${TAG}_prj.runs impl_1 psram_usb3ip_fast80_top.bit]"
+set drc_errs [llength [get_drc_violations -quiet -filter {SEVERITY == "Error"}]]
+puts "EXP_RESULT TAG=$TAG WNS=$WNS WHS=$WHS DRC_ERR=$drc_errs BIT=[file join $PRJ_PATH exp_${TAG}_prj.runs impl_1 psram_usb3ip_fast80_top.bit]"
+
+if {$WNS < 0.0 || $WHS < 0.0 || $drc_errs > 0} {
+    puts "BUILD_GATE_FAIL: TAG=$TAG WNS=$WNS WHS=$WHS DRC_ERR=$drc_errs"
+    exit 1
+}

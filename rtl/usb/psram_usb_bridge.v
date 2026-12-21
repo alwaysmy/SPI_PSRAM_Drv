@@ -12,8 +12,9 @@
 //=============================================================================================
 
 module psram_usb_bridge #(
-    parameter integer AW          = 23,
-    parameter integer BURST_BYTES = 64
+    parameter integer AW              = 23,
+    parameter integer BURST_BYTES     = 64,
+    parameter integer USER_ADDR_LIMIT = (1 << AW) - 1024  // 顶 1KB [0x7FFC00, 0x800000) 保留给校准/自测
 )(
     input  wire                bus_clk,
     input  wire                rst_n,
@@ -53,6 +54,7 @@ module psram_usb_bridge #(
     localparam integer BEAT_W      = $clog2(BURST_WORDS);
     localparam integer WFULL_TH    = FIFO_DEPTH - 8;
     localparam integer RPREF_TH    = FIFO_DEPTH - BURST_WORDS;
+    localparam [23:0]  USER_LIM_24 = USER_ADDR_LIMIT[23:0];
 
     assign r_eof  = 1'b0;
 
@@ -105,7 +107,8 @@ module psram_usb_bridge #(
             end else if (pushing) begin
                 if (wr_ready) begin
                     if (pbcnt == BURST_WORDS[BEAT_W-1:0] - {{(BEAT_W-1){1'b0}}, 1'b1}) begin
-                        wptr     <= wptr + BURST_BYTES[23:0];
+                        wptr     <= ((wptr + BURST_BYTES[23:0]) >= USER_LIM_24)
+                                    ? 24'd0 : (wptr + BURST_BYTES[23:0]);
                         wr_valid <= 1'b0;
                         pushing  <= 1'b0;
                         pbcnt    <= {BEAT_W{1'b0}};
@@ -190,7 +193,8 @@ module psram_usb_bridge #(
                         end
                     end else if (rd_accept) begin
                         rd_req          <= 1'b0;
-                        rptr            <= rptr + BURST_BYTES[23:0];
+                        rptr            <= ((rptr + BURST_BYTES[23:0]) >= USER_LIM_24)
+                                           ? 24'd0 : (rptr + BURST_BYTES[23:0]);
                         rinflight_beats <= {BEAT_W{1'b0}};
                         rstate          <= R_DATA;
                     end

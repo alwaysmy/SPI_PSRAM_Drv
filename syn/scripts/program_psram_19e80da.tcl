@@ -8,8 +8,8 @@ if {![file exists $bit_path]} {
     puts "BIT_NOT_FOUND: $bit_path"
     exit 1
 }
-open_hw_manager
-connect_hw_server -allow_non_jtag
+open_hw
+connect_hw_server
 set targets [get_hw_targets *19E80DA*]
 if {[llength $targets] != 1} {
     puts "TARGET_19E80DA_NOT_UNIQUE: $targets"
@@ -27,5 +27,5 @@ program_hw_devices $dev
 puts "PROGRAM_19E80DA_OK"
 close_hw_target
 disconnect_hw_server
-close_hw_manager
+close_hw
 exit 0

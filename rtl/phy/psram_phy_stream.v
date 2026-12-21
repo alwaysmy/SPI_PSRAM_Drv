@@ -15,7 +15,8 @@
 `default_nettype none
 
 module psram_phy_stream #(
-    parameter integer CLK_FREQ_MHZ = 125,    // PHY 工作时钟（MHz）
+    parameter integer CLK_FREQ_MHZ = 125,    // PHY 工作时钟（MHz，CLK_FREQ_HZ==0 时生效）
+    parameter integer CLK_FREQ_HZ  = 0,      // 精确 PHY 时钟（Hz，>0 时优先用于保守取整）
     parameter integer TCEM_US      = 3,      // 最大 CS# 低电平时间预算（3us=105°C 保守，8us=85°C）
     parameter integer TCPH_NS      = 50,     // 事务/分段间 CS# 最小高电平时间（ns）
     parameter integer TCHD_NS      = 20,     // 末沿 SCK 后 CS# 最小保持时间（ns）
@@ -53,26 +54,31 @@ module psram_phy_stream #(
     localparam [7:0] CMD_RDID = 8'h9F;
 
     // -------------------------------------------------------------------------
-    // 时序与分段参数计算（编译期常量）
+    // 时序与分段参数计算（编译期常量，按精确周期扣减避免 FORCE_SLOW 越界）
     // -------------------------------------------------------------------------
+    localparam integer CLK_KHZ_CEIL  = (CLK_FREQ_HZ > 0) ? ((CLK_FREQ_HZ + 999) / 1000)
+                                                         : (CLK_FREQ_MHZ * 1000);
+    localparam integer CLK_KHZ_FLOOR = (CLK_FREQ_HZ > 0) ? (CLK_FREQ_HZ / 1000)
+                                                         : (CLK_FREQ_MHZ * 1000);
     // init 慢速分频：保证 init 期间 SCLK <= 33 MHz（125MHz -> /4=31.25MHz；160MHz -> /6=26.67MHz；200~216MHz -> /8=25~27MHz）
-    localparam [1:0] INIT_DIV     = (CLK_FREQ_MHZ > 198) ? 2'd3 :
-                                    (CLK_FREQ_MHZ > 132) ? 2'd2 : 2'd1;
-    localparam integer SCLK_DIV_F = (FORCE_SLOW != 0) ? ((INIT_DIV + 1) * 2) : 2;
-    localparam integer SCLK_MHZ   = CLK_FREQ_MHZ / SCLK_DIV_F;
-
-    // 预留 400 ns 给 tCSP + 14 SCLK(cmd+addr+dummy) + tCHD，留出充足安全裕度
-    localparam integer TCEM_BUDGET_NS = (TCEM_US * 1000 > 500) ? (TCEM_US * 1000 - 400) : 100;
-    localparam integer SEG_MAX_RAW    = (TCEM_BUDGET_NS * SCLK_MHZ) / 2000;
-    localparam integer SEG_MAX_BYTES  = (SEG_MAX_RAW < 16)  ? 16  :
-                                        (SEG_MAX_RAW > 256) ? 256 : SEG_MAX_RAW;
+    localparam [1:0] INIT_DIV     = (CLK_KHZ_CEIL > 198000) ? 2'd3 :
+                                    (CLK_KHZ_CEIL > 132000) ? 2'd2 : 2'd1;
+    localparam integer CLK_PER_SCLK = (FORCE_SLOW != 0) ? ((INIT_DIV + 1) * 2) : 2;
 
     localparam integer PAGE_BITS    = $clog2(PAGE_BYTES);
-    localparam integer HOLD_CYCLES  = ((TCHD_NS * CLK_FREQ_MHZ + 999) / 1000 < 3)
-                                      ? 3 : ((TCHD_NS * CLK_FREQ_MHZ + 999) / 1000);
-    localparam integer GUARD_CYCLES = ((TCPH_NS * CLK_FREQ_MHZ + 999) / 1000 < 2)
-                                      ? 2 : ((TCPH_NS * CLK_FREQ_MHZ + 999) / 1000);
-    localparam integer TCEM_CYCLES  = TCEM_US * CLK_FREQ_MHZ;
+    localparam integer HOLD_RAW     = (TCHD_NS * CLK_KHZ_CEIL + 999999) / 1000000;
+    localparam integer GUARD_RAW    = (TCPH_NS * CLK_KHZ_CEIL + 999999) / 1000000;
+    localparam integer HOLD_CYCLES  = (HOLD_RAW  < 3) ? 3 : HOLD_RAW;
+    localparam integer GUARD_CYCLES = (GUARD_RAW < 2) ? 2 : GUARD_RAW;
+    localparam integer TCEM_CYCLES  = (TCEM_US * CLK_KHZ_FLOOR) / 1000;
+
+    // 周期级 tCEM 预算：扣除 14 SCLK 最坏协议头（cmd+addr+dummy）+ HOLD + 20 clk 前导与安全余量
+    localparam integer DATA_CLK_BUDGET = TCEM_CYCLES - HOLD_CYCLES - 20 - (14 * CLK_PER_SCLK);
+    localparam integer SEG_MAX_RAW     = (DATA_CLK_BUDGET > 0)
+                                         ? (DATA_CLK_BUDGET / (2 * CLK_PER_SCLK)) : 1;
+    localparam integer SEG_MAX_BYTES   = (SEG_MAX_RAW < 1)   ? 1   :
+                                         (SEG_MAX_RAW > 256) ? 256 : SEG_MAX_RAW;
+
     localparam integer TCEM_LAST    = TCEM_CYCLES - 1;
     localparam integer HOLD_LAST    = HOLD_CYCLES - 1;
     localparam integer GUARD_LAST   = GUARD_CYCLES - 1;

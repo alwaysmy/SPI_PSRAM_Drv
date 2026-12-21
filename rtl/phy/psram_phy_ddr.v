@@ -15,7 +15,8 @@
 `default_nettype none
 
 module psram_phy_ddr #(
-    parameter integer CLK_FREQ_MHZ = 133,    // PHY 工作时钟（MHz，高速模式下 = SCLK 频率）
+    parameter integer CLK_FREQ_MHZ = 133,    // PHY 工作时钟（MHz，CLK_FREQ_HZ==0 时生效）
+    parameter integer CLK_FREQ_HZ  = 0,      // 精确 PHY 时钟（Hz，>0 时优先用于保守取整）
     parameter integer TCEM_US      = 3,      // 最大 CS# 低电平时间预算（3us=105°C 保守，8us=85°C）
     parameter integer TCPH_NS      = 50,     // 事务/分段间 CS# 最小高电平时间（ns）
     parameter integer TCHD_NS      = 20,     // 末沿 SCK 后 CS# 最小保持时间（ns）
@@ -54,26 +55,31 @@ module psram_phy_ddr #(
     localparam [7:0] CMD_RDID = 8'h9F;
 
     // -------------------------------------------------------------------------
-    // 时序与分段参数计算（编译期常量）
+    // 时序与分段参数计算（编译期常量，按精确周期扣减避免 FORCE_SLOW 越界）
     // -------------------------------------------------------------------------
+    localparam integer CLK_KHZ_CEIL  = (CLK_FREQ_HZ > 0) ? ((CLK_FREQ_HZ + 999) / 1000)
+                                                         : (CLK_FREQ_MHZ * 1000);
+    localparam integer CLK_KHZ_FLOOR = (CLK_FREQ_HZ > 0) ? (CLK_FREQ_HZ / 1000)
+                                                         : (CLK_FREQ_MHZ * 1000);
     // init 慢速分频：保证 init 期间 SCLK <= 33 MHz（133MHz -> /6=22.2MHz；<=132MHz -> /4）
-    localparam [1:0] INIT_DIV     = (CLK_FREQ_MHZ > 198) ? 2'd3 :
-                                    (CLK_FREQ_MHZ > 132) ? 2'd2 : 2'd1;
-    localparam integer SCLK_MHZ   = (FORCE_SLOW != 0) ? (CLK_FREQ_MHZ / ((INIT_DIV + 1) * 2))
-                                                      : CLK_FREQ_MHZ;
-
-    // 预留 400 ns 给 tCSP + 14 SCLK(cmd+addr+dummy) + tCHD
-    localparam integer TCEM_BUDGET_NS = (TCEM_US * 1000 > 500) ? (TCEM_US * 1000 - 400) : 100;
-    localparam integer SEG_MAX_RAW    = (TCEM_BUDGET_NS * SCLK_MHZ) / 2000;
-    localparam integer SEG_MAX_BYTES  = (SEG_MAX_RAW < 16)  ? 16  :
-                                        (SEG_MAX_RAW > 256) ? 256 : SEG_MAX_RAW;
+    localparam [1:0] INIT_DIV     = (CLK_KHZ_CEIL > 198000) ? 2'd3 :
+                                    (CLK_KHZ_CEIL > 132000) ? 2'd2 : 2'd1;
+    localparam integer CLK_PER_SCLK = (FORCE_SLOW != 0) ? ((INIT_DIV + 1) * 2) : 1;
 
     localparam integer PAGE_BITS    = $clog2(PAGE_BYTES);
-    localparam integer HOLD_CYCLES  = ((TCHD_NS * CLK_FREQ_MHZ + 999) / 1000 < 3)
-                                      ? 3 : ((TCHD_NS * CLK_FREQ_MHZ + 999) / 1000);
-    localparam integer GUARD_CYCLES = ((TCPH_NS * CLK_FREQ_MHZ + 999) / 1000 < 2)
-                                      ? 2 : ((TCPH_NS * CLK_FREQ_MHZ + 999) / 1000);
-    localparam integer TCEM_CYCLES  = TCEM_US * CLK_FREQ_MHZ;
+    localparam integer HOLD_RAW     = (TCHD_NS * CLK_KHZ_CEIL + 999999) / 1000000;
+    localparam integer GUARD_RAW    = (TCPH_NS * CLK_KHZ_CEIL + 999999) / 1000000;
+    localparam integer HOLD_CYCLES  = (HOLD_RAW  < 3) ? 3 : HOLD_RAW;
+    localparam integer GUARD_CYCLES = (GUARD_RAW < 2) ? 2 : GUARD_RAW;
+    localparam integer TCEM_CYCLES  = (TCEM_US * CLK_KHZ_FLOOR) / 1000;
+
+    // 周期级 tCEM 预算：扣除 14 SCLK 最坏协议头（cmd+addr+dummy）+ HOLD + 20 clk 前导与安全余量
+    localparam integer DATA_CLK_BUDGET = TCEM_CYCLES - HOLD_CYCLES - 20 - (14 * CLK_PER_SCLK);
+    localparam integer SEG_MAX_RAW     = (DATA_CLK_BUDGET > 0)
+                                         ? (DATA_CLK_BUDGET / (2 * CLK_PER_SCLK)) : 1;
+    localparam integer SEG_MAX_BYTES   = (SEG_MAX_RAW < 1)   ? 1   :
+                                         (SEG_MAX_RAW > 256) ? 256 : SEG_MAX_RAW;
+
     localparam integer TCEM_LAST    = TCEM_CYCLES - 1;
     localparam integer HOLD_LAST    = HOLD_CYCLES - 1;
     localparam integer GUARD_LAST   = GUARD_CYCLES - 1;
@@ -90,6 +96,7 @@ module psram_phy_ddr #(
         else if (qpi_mode) init_phase <= 1'b0;
     end
     wire fast_ddr = (!init_phase) && (FORCE_SLOW == 0);
+    reg  l_fast_ddr;   // 在 S_PREP 锁存，确保单段事务内不中途切换 ODDR 模式
 
     // -------------------------------------------------------------------------
     // IO 层（1x DDR-SCLK ODDR + 全引脚 IOB 寄存）
@@ -105,7 +112,7 @@ module psram_phy_ddr #(
         .clk        (clk),
         .rx_clk     (rx_clk),
         .rst_n      (rst_n),
-        .sck_ddr_i  (fast_ddr),
+        .sck_ddr_i  (l_fast_ddr),
         .sck_en_i   (e_sck_en),
         .sck_slow_i (e_sck_slow),
         .csn_i      (e_ce_n),
@@ -165,7 +172,7 @@ module psram_phy_ddr #(
     wire seg_done  = (st == S_RUN) && (tick == final_tick);
     assign e_sck_en = (st == S_RUN) && sck_lead && (tick < final_tick);
     wire tick_step = (st == S_RUN) && sck_lead && (tick < final_tick) &&
-                     (fast_ddr ? 1'b1 : (e_sck_slow && div_hit));
+                     (l_fast_ddr ? 1'b1 : (e_sck_slow && div_hit));
 
     // 写字节流预取寄存器（单字节流式，零气泡：QPI 每 2 clk 消耗 1 字节）
     reg [7:0]  tx_byte;
@@ -282,6 +289,7 @@ module psram_phy_ddr #(
             l_rdid     <= 1'b0;
             l_short    <= 1'b0;
             l_qpi      <= 1'b0;
+            l_fast_ddr <= 1'b0;
             l_cmd      <= 8'd0;
             cur_addr   <= 24'd0;
             remaining  <= 16'd0;
@@ -321,6 +329,7 @@ module psram_phy_ddr #(
                 end
 
                 S_PREP: begin
+                    l_fast_ddr <= fast_ddr;
                     if (l_short) begin
                         seg_bytes  <= 16'd0;
                         data_start <= l_qpi ? 11'd2 : 11'd8;
@@ -372,7 +381,7 @@ module psram_phy_ddr #(
                         sck_lead   <= 1'b1;                  // 1 拍 tCSP 前导（+0.5 拍居中 = 11.25 ns @133M）
                         e_sck_slow <= 1'b0;
                         div_cnt    <= 2'd0;
-                    end else if (fast_ddr) begin
+                    end else if (l_fast_ddr) begin
                         // 1x DDR 高速：每拍输出 1 个完整 SCLK 脉冲，tick 每拍 +1
                         tick <= tick + 11'd1;
                     end else begin
