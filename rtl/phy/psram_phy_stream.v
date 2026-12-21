@@ -135,10 +135,11 @@ module psram_phy_stream #(
     // 主状态机与分段计算
     // -------------------------------------------------------------------------
     localparam [2:0] S_IDLE  = 3'd0,
-                     S_START = 3'd1,
-                     S_RUN   = 3'd2,
-                     S_HOLD  = 3'd3,
-                     S_GUARD = 3'd4;
+                     S_PREP  = 3'd1,
+                     S_START = 3'd2,
+                     S_RUN   = 3'd3,
+                     S_HOLD  = 3'd4,
+                     S_GUARD = 3'd5;
 
     reg [2:0]  st;
     reg        l_wr, l_rdid, l_short, l_qpi;
@@ -309,28 +310,37 @@ module psram_phy_stream #(
                                      (txn_cmd == CMD_RDID) ? 1'b0 : qpi_mode;
                         cur_addr  <= (txn_cmd == CMD_RDID || txn_len == 16'd0) ? 24'd0 : txn_addr;
                         remaining <= (txn_cmd == CMD_RDID) ? 16'd2 : txn_len;
-                        st        <= S_START;
+                        st        <= S_PREP;
                     end
                 end
 
-                S_START: begin
-                    // 确定本段长度与相位边界
+                // 流水第一拍：完成 1 KB 页边界 + tCEM 上限裁切，切断 200 MHz 组合关键路径
+                S_PREP: begin
                     if (l_short) begin
                         seg_bytes  <= 16'd0;
                         data_start <= l_qpi ? 11'd2 : 11'd8;
-                        final_tick <= l_qpi ? 11'd2 : 11'd8;
-                        tx_left    <= 16'd0;
                     end else if (l_rdid) begin
                         seg_bytes  <= 16'd2;
                         data_start <= 11'd32;               // SPI 8 cmd + 24 addr
-                        final_tick <= 11'd48;               // + 16 bit (MFID + KGD)
-                        tx_left    <= 16'd0;
                     end else begin
                         seg_bytes  <= next_seg_w;
                         data_start <= (l_qpi ? 11'd8 : 11'd32) + (l_wr ? 11'd0 : 11'd6);
-                        final_tick <= (l_qpi ? 11'd8 : 11'd32) + (l_wr ? 11'd0 : 11'd6) +
-                                      (l_qpi ? {next_seg_w[9:0], 1'b0} : {next_seg_w[7:0], 3'b000});
-                        tx_left    <= l_wr ? next_seg_w : 16'd0;
+                    end
+                    st <= S_START;
+                end
+
+                // 流水第二拍：基于已寄存的 seg_bytes / data_start 计算 final_tick 并拉低 CS#
+                S_START: begin
+                    if (l_short) begin
+                        final_tick <= data_start;
+                        tx_left    <= 16'd0;
+                    end else if (l_rdid) begin
+                        final_tick <= 11'd48;               // + 16 bit (MFID + KGD)
+                        tx_left    <= 16'd0;
+                    end else begin
+                        final_tick <= data_start +
+                                      (l_qpi ? {seg_bytes[9:0], 1'b0} : {seg_bytes[7:0], 3'b000});
+                        tx_left    <= l_wr ? seg_bytes : 16'd0;
                     end
                     tick      <= 11'd0;
                     e_ce_n    <= 1'b0;                      // 拉低 CS#，首拍留出 tCSP
@@ -388,7 +398,7 @@ module psram_phy_stream #(
                         if (!l_short && !l_rdid && (remaining > seg_bytes)) begin
                             remaining <= remaining - seg_bytes;
                             cur_addr  <= cur_addr + {8'd0, seg_bytes};
-                            st        <= S_START;           // 自动续传下一分段
+                            st        <= S_PREP;            // 自动续传下一分段
                         end else begin
                             txn_done <= 1'b1;
                             st       <= S_IDLE;

@@ -1,16 +1,16 @@
-# Native 接口使用说明（psram_native_wrap v1.0，2026-09-06）
+# Native 接口使用说明（psram_native_wrap v1.1，2026-12-21）
 
 > 模块：`SPI_PSRAM_NativePort/psram_native_wrap.v`（内含 `rtl/core/psram_ctrl_core.v`）
-> 定位：单时钟域原生存储端口，最薄集成面；AXI4 见 doc/07。
+> 定位：单时钟域原生存储端口，最薄集成面；AXI4 见 `doc/07_AXI4接口使用说明.md`，顶层/USB3 桥接口见 `docs/INTERFACE.md`。
 
 ## 1. 参数
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| DW | 32 | 数据位宽，8 的倍数（8/16/32/64…）；每拍字节 BPB=DW/8 |
+| DW | 32 | 数据位宽，8 的倍数（8/16/32/64…）；每拍字节 BPB=DW/8（须为 2 的幂） |
 | AW | 23 | 字节地址位宽（8MB，PSRAM A[22:0]） |
-| BURST_BYTES | 32 | 单笔事务最大字节数，须为 BPB 整数倍；tCEM 预算按此核对（32B@50MHz sclk=1.56µs ≪ 8µs） |
-| CLK_FREQ_MHZ | 50 | **引擎时钟频率**（1:2 gear 下 = 2×sclk；用于 tPU=150µs 计时，务必按实际引擎频率传） |
+| BURST_BYTES | 32（USB3 顶层配 64） | 单笔事务最大字节数，须为 BPB 整数倍；底层的 `psram_phy_stream` 会自动按 1 KB 页边界与 `TCEM_US` 切片 |
+| CLK_FREQ_MHZ | 50（实板配 125/160/200） | **引擎时钟频率**（1:2 gear 下 = 2×sclk；用于 tPU=150µs 计时，务必按实际引擎频率传） |
 | INIT_US | 150 | 上电初始化等待 |
 | INIT_RETRY | 3 | 读 ID 失败重试次数 |
 
@@ -76,5 +76,5 @@ cycle N+1..N+3: R1..R3（共 4 拍），末拍高位字节若超出 rd_len 无�
 1. **单时钟域**：wr/rd 同用 clk；若上游是异步时钟，在外层用异步 FIFO 桥（drawio 的 wr_clk→ram_clk 规划即此，未内置）。
 2. **吞吐预期**（DW=32、BURST_BYTES=32、引擎 32B/CS#）：32B 读 78 sclk、写 72 sclk →
    50MHz sclk 约 20.5/22.2 MB/s；连续同向访问效率最高，读写交替有轮转开销。
-3. PHY 侧对接：直接配 `rtl/phy/psram_phy_ef.v`（含引擎+IO 层），或按 doc/01 §3 清单自检自有 SPI FIFO 接口后写桥。
+3. PHY 侧对接：推荐直接配 `rtl/phy/psram_phy_stream.v` + `rtl/phy/qspi_io.v`（流式零气泡、硬件自动 1 KB 分段与 `tCEM` 保护，已替代旧 `psram_phy_ef`）。注意 `psram_phy_stream` 写侧零气泡、读侧要求始终 ready，`psram_ctrl_core` 已原生满足该契约。
 4. 字节序：小地址在低位字节（`wr_data[7:0]` = burst 内第 0 字节）。

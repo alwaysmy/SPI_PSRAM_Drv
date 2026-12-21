@@ -144,7 +144,7 @@ module psram_axi4_wrap #(
     reg [ID_WIDTH-1:0]   awid_q;
     reg [1:0]            awresp_q;
     reg [ADDR_WIDTH-1:0] awaddr_q;          // 当前拍首字节地址
-    reg [7:0]            awbeats_left;
+    reg [8:0]            awbeats_left;
 
     // 段队列
     reg [ADDR_WIDTH-1:0] q_addr  [0:QDEPTH-1];
@@ -189,7 +189,7 @@ module psram_axi4_wrap #(
             bid          <= {ID_WIDTH{1'b0}};
             bresp        <= RESP_OKAY;
             bvalid       <= 1'b0;
-            awbeats_left <= 8'd0;
+            awbeats_left <= 9'd0;
             awresp_q     <= RESP_OKAY;
             qcnt         <= 4'd0; qh <= 4'd0; qw <= 4'd0;
             run_len      <= {LEN_W{1'b0}};
@@ -210,7 +210,7 @@ module psram_axi4_wrap #(
                     if (awvalid && init_done) begin
                         awid_q       <= awid;
                         awaddr_q     <= awaddr;
-                        awbeats_left <= awlen + 1'b1;
+                        awbeats_left <= {1'b0, awlen} + 9'd1;
                         awresp_q     <= (awburst == BURST_INCR) ? RESP_OKAY : RESP_SLVERR;
                         final_push   <= 1'b0;
                         wst          <= (awburst == BURST_INCR) ? W_DATA : W_BAD;
@@ -268,7 +268,7 @@ module psram_axi4_wrap #(
                             end
                         end
 
-                        if (awbeats_left == 8'd1) begin
+                        if (awbeats_left == 9'd1) begin
                             final_push <= 1'b1;
                             if (rl != 0) begin
                                 // wlast：残余 run 入队
@@ -284,12 +284,14 @@ module psram_axi4_wrap #(
                         run_len     <= rl;
                         run_addr    <= ra;
                         awaddr_q    <= awaddr_q + BPB;
-                        awbeats_left<= awbeats_left - 1'b1;
+                        awbeats_left<= awbeats_left - 9'd1;
                         qw          <= qi;
                         qcnt        <= qcnt + (qi - qw);
 
-                        if (awbeats_left == 8'd1)
+                        if (awbeats_left == 9'd1 || (qcnt + (qi - qw) >= QDEPTH-2))
                             wst <= W_PUSH;
+                    end else if (qcnt >= QDEPTH-2) begin
+                        wst <= W_PUSH;
                     end
                 end
 
@@ -370,7 +372,7 @@ module psram_axi4_wrap #(
     reg [ADDR_WIDTH-1:0] araddr_q;
     reg [31:0]           rbytes_left;
     reg [LEN_W-1:0]      chunk_len;
-    reg [7:0]            rbeats_left;    // 剩余 R 拍
+    reg [8:0]            rbeats_left;    // 剩余 R 拍（支持满 256 拍）
     reg [7:0]            rchunk_beats;
     reg [7:0]            rcoll_cnt;
 
@@ -382,10 +384,10 @@ module psram_axi4_wrap #(
 
     // 读 ready 与 FIFO 入栈条件严格一致（core 手持 valid 期间不会被重复计数）
     assign c_rd_ready = !f_full;
-    assign arready = (rd_st == R_ACCEPT) && init_done && (rbeats_left == 8'd0) && f_empty;
+    assign arready = (rd_st == R_ACCEPT) && init_done && (rbeats_left == 9'd0) && f_empty;
     assign rvalid  = !f_empty;
     assign rdata   = rfifo[fr[2:0]];
-    assign rlast   = rvalid && (rbeats_left == 8'd1);
+    assign rlast   = rvalid && (rbeats_left == 9'd1);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -393,7 +395,7 @@ module psram_axi4_wrap #(
             rid          <= {ID_WIDTH{1'b0}};
             rresp        <= RESP_OKAY;
             rbytes_left  <= 32'd0;
-            rbeats_left  <= 8'd0;
+            rbeats_left  <= 9'd0;
             rchunk_beats <= 8'd0;
             rcoll_cnt    <= 8'd0;
             araddr_q     <= {ADDR_WIDTH{1'b0}};
@@ -414,17 +416,17 @@ module psram_axi4_wrap #(
             // FIFO 读侧（AXI R 握手）
             if (rvalid && rready) begin
                 fr <= fr + 1'b1;
-                rbeats_left <= rbeats_left - 1'b1;
+                rbeats_left <= rbeats_left - 9'd1;
             end
 
             case (rd_st)
                 R_ACCEPT: begin
-                    if (arvalid && init_done) begin
+                    if (arvalid && arready) begin
                         rid         <= arid;
                         arid_q      <= arid;
                         araddr_q    <= araddr;
-                        rbytes_left <= (arlen + 1'b1) << BPS;
-                        rbeats_left <= arlen + 1'b1;
+                        rbytes_left <= ({24'd0, arlen} + 32'd1) << BPS;
+                        rbeats_left <= {1'b0, arlen} + 9'd1;
                         rresp       <= (arburst == BURST_INCR) ? RESP_OKAY : RESP_SLVERR;
                         rd_st       <= R_REQ;
                     end
@@ -446,7 +448,7 @@ module psram_axi4_wrap #(
                 end
 
                 R_COLLECT: begin
-                    if (c_rd_valid_) begin
+                    if (c_rd_valid_ && c_rd_ready) begin
                         rcoll_cnt <= rcoll_cnt + 1'b1;
                         if (rcoll_cnt == rchunk_beats - 1'b1) begin
                             araddr_q    <= araddr_q + chunk_len;

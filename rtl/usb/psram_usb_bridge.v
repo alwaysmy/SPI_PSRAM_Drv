@@ -73,7 +73,7 @@ module psram_usb_bridge #(
             wfifo[whead[PTR_W-1:0]] <= w_data;
     end
 
-    assign w_full = pushing || (wocc >= WFULL_TH[PTR_W:0]);
+    assign w_full = !w_open || pushing || (wocc >= WFULL_TH[PTR_W:0]);
     // 写→读顺序屏障（P1）：任何写未提交到芯片前，禁止读预取发起。
     wire write_pending = pushing || wissue_d || wr_busy || (wocc != {(PTR_W+1){1'b0}});
 
