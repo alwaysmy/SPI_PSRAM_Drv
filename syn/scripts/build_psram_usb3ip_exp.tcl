@@ -10,13 +10,16 @@ set MMCM_DIV_F    [lindex $argv 3]
 set RX_EXTRA_CYC  [lindex $argv 4]
 set EN_ST         [lindex $argv 5]
 set EN_DBG        [lindex $argv 6]
+set USE_DDR_PHY   [expr {$argc > 7 ? [lindex $argv 7] : 0}]
+set RX_CLK_PHASE  [expr {$argc > 8 ? [lindex $argv 8] : 0.000}]
+set MMCM_RX_DIV   [expr {$argc > 9 ? [lindex $argv 9] : 6}]
 set PART          "xc7a35tcsg325-2"
 
 set PRJ_DIR  [file normalize [file join [file dirname [info script]] .. ..]]
 set PRJ_PATH "$PRJ_DIR/build/exp_${TAG}_prj"
 set RPT_DIR  "$PRJ_DIR/build/exp_${TAG}_reports"
 file mkdir $RPT_DIR
-puts "EXP TAG=$TAG CLK=$PSRAM_CLK_MHZ MULT=$MMCM_MULT_F DIV=$MMCM_DIV_F RX_EXTRA=$RX_EXTRA_CYC EN_ST=$EN_ST EN_DBG=$EN_DBG"
+puts "EXP TAG=$TAG CLK=$PSRAM_CLK_MHZ MULT=$MMCM_MULT_F DIV=$MMCM_DIV_F RX_EXTRA=$RX_EXTRA_CYC EN_ST=$EN_ST EN_DBG=$EN_DBG DDR=$USE_DDR_PHY RX_PH=$RX_CLK_PHASE"
 
 create_project "exp_${TAG}_prj" $PRJ_PATH -part $PART -force
 
@@ -78,6 +81,8 @@ set psram_v_srcs [list \
   "$PRJ_DIR/rtl/core/psram_ctrl_core.v" \
   "$PRJ_DIR/rtl/phy/qspi_io.v" \
   "$PRJ_DIR/rtl/phy/psram_phy_stream.v" \
+  "$PRJ_DIR/rtl/phy/qspi_io_ddr.v" \
+  "$PRJ_DIR/rtl/phy/psram_phy_ddr.v" \
   "$PRJ_DIR/SPI_PSRAM_NativePort/psram_native_wrap.v" \
   "$PRJ_DIR/rtl/usb/psram_usb_bridge.v" \
   "$PRJ_DIR/rtl/intf/psram_usb3ip_fast80_top.v" \
@@ -109,6 +114,9 @@ set_property generic [list \
   "RX_EXTRA_CYC=$RX_EXTRA_CYC" \
   "ENABLE_SELFTEST=$EN_ST" \
   "ENABLE_DEBUG_STATS=$EN_DBG" \
+  "USE_DDR_PHY=$USE_DDR_PHY" \
+  "RX_CLK_PHASE=$RX_CLK_PHASE" \
+  "MMCM_RX_DIV=$MMCM_RX_DIV" \
 ] [current_fileset]
 update_compile_order -fileset sources_1
 

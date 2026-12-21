@@ -21,22 +21,22 @@ dide_usb3_ip (Artix-7 GTP, 125 MHz usb_clk)
   │
   ├─ [compact_62m5] 直连同域 125 MHz ────────────────────────────┐
   │                                                               │
-  └─ [fast_80m / fast_100m] Gray 码 async_fifo (DW=32, AW=5) ───┤
+  └─ [fast_80m / fast_100m / fast_133m] Gray 码 async_fifo ──────┤
                                                                   ▼
                                                  psram_usb_bridge (64B LUTRAM 突发桥)
                                                                   │
                                                  psram_native_wrap + psram_ctrl_core
                                                                   │
-                                                 psram_phy_stream (零气泡流式 QPI PHY)
+                                                 psram_phy_stream (2×) / psram_phy_ddr (1× DDR)
                                                                   │
-                                                 qspi_io (ODDR + IOB=TRUE FF, DRIVE 8 FAST)
+                                                 qspi_io / qspi_io_ddr (ODDR + IOB=TRUE FF)
                                                                   ▼
-                                                 ESP-PSRAM64H QPI PSRAM (8 MiB, 62.5 / 80 / 100 MHz SCLK)
+                                                 ESP-PSRAM64H QPI PSRAM (8 MiB, 62.5 / 80 / 100 / 133.33 MHz)
 ```
 
 ---
 
-## 3. 五阶段提速演进与核心优化原理
+## 3. 六阶段提速演进与核心优化原理
 
 ### Phase 1：消除 USB3 端侧短包与桥路状态机简化
 - **根因**：原 `EP1_IN_IDLE_LIMIT` 偏小，PSRAM 突发间隙触发 USB3 EP1 IN 提前 commit 短包（实测每 8 MiB 产生 65,548 个短 URB），导致读吞吐被压低至 `6.28 MB/s`。
@@ -72,6 +72,17 @@ dide_usb3_ip (Artix-7 GTP, 125 MHz usb_clk)
 - **瓶颈与流水化**：在 `psram_clk = 200 MHz`（`5.0 ns` 周期）下，原 `S_START` 单拍内串联 `page_rem_w` / `next_seg_w` 比较与 `final_tick` 加法导致 `WNS = -1.072 ns`。将 `S_START` 拆为两级流水（`S_PREP` 寄存 `seg_bytes` 与 `data_start`，`S_START` 计算 `final_tick` 并拉低 `e_ce_n`）后，200 MHz 路径完全收敛至 **`WNS = +0.139 ns, WHS = +0.043 ns`**（0 DRC Errors）。
 - **时序与实测**：`MMCME2_ADV` 配置 `VCO = 1000 MHz`（`MULT=20, DIV=5` → `psram_clk = 200 MHz` → `SCLK = 100 MHz`），`RX_EXTRA_CYC=0`；实板含厘米级飞线 8 轮全片 `8 MiB + 16 MiB`（192 MiB 写 + 192 MiB 读校验）16/16 ALL PASS，写 **`38.47 – 40.48 MB/s`**、读 **`38.46 – 39.25 MB/s`**。
 
+### Phase 6（`fast_133m`）：1× 速率 DDR-SCLK PHY + 133.33 MHz SCLK 实板收敛
+- **核心架构（`rtl/phy/qspi_io_ddr.v` + `rtl/phy/psram_phy_ddr.v`）**：
+  - 彻底摆脱 2× 逻辑时钟限制：整个 PSRAM 控制核心与 PHY 仅运行在 **133.33 MHz**（`7.5 ns` 周期，`VCO = 800 MHz, MULT = 16, DIV = 6`），通过单颗 `ODDR(SAME_EDGE)` 在每个 `psram_clk` 周期输出完整 1 个 SCLK 周期（`D1=0, D2=sck_en_i`），TX 数据与 SCLK 上升沿天然中心对齐（3.75 ns 建立 + 3.75 ns 保持）。
+  - **无毛刺低速初始化（0 颗 `BUFGMUX`）**：SPI 初始化与读 ID 阶段由 `ODDR` 复用同一时钟（`D1=D2=sck_slow_i`）输出 6 分频 **22.2 MHz** 低速时钟（满足 ≤33 MHz 读 ID 规格），进入 QPI 后无缝切换至 133.33 MHz 全速。
+  - **自动页边界与 `tCEM` 切分**：保持与 `psram_phy_stream` 引脚兼容，硬件自动处理 1 KB 页边界回绕与 `tCEM = 3 µs`（`SEG_MAX_BYTES = 172`），满足 ESP-PSRAM64H 3.3V 133 MHz 非跨页规格。
+  - **独立 RX 相移采样时钟**：`MMCME2_ADV` `CLKOUT1` 生成 `+135°`（`+2.8125 ns`）相移 `psram_rx_clk` 驱动 4 个 `(* IOB = "TRUE" *)` 输入寄存器 `din_r`，将采样点精确置于第 6 个 Dummy 下降沿后 `+10.3125 ns` 的眼图中心（Vivado STA 同步分析 `psram_rx_clk -> psram_clk`，零额外异步 FIFO）。
+- **时序、面积与实测**：
+  - 时序收敛：**`WNS = +0.064 ns, WHS = +0.063 ns`**（0 DRC Errors，全部 `din_r/dout_r/t_r/csn_r` 打包进 IOB）。
+  - 面积：`u_core + u_phy = 537 LUT / 359 FF / 0 BRAM`（与 `fast_100m` 持平）。
+  - 实板（含厘米级飞线）8 轮全片 `8 MiB + 16 MiB` 连续回读校验 **16/16 ALL PASS（0 bit 错，`short=0`）**：写 **`48.50 – 49.78 MB/s`**、读 **`46.64 – 47.39 MB/s`**（相对 66.67 MB/s 理论线速达 73.5% 写 / 71.0% 读有效带宽）。
+
 ---
 
 ## 4. 全阶段实测性能演进汇总（`19E80DA` 实板，含厘米级飞线）
@@ -83,38 +94,37 @@ dide_usb3_ip (Artix-7 GTP, 125 MHz usb_clk)
 | Phase 2 (`52036c7`) | 125 / 62.5 MHz | 32B / ODDR+IOB | 19.17 – 19.57 | 18.48 – 18.60 | 0 | 8/8 PASS |
 | **Phase 3 (`compact_62m5`)** | **125 / 62.5 MHz** | **64B / 流式 PHY** | **25.42 – 26.10** | **24.72 – 24.92** | **0** | **16/16 PASS** |
 | **Phase 4 (`fast_80m`)** | **160 / 80.0 MHz** | **64B / 流式 PHY + CDC** | **31.44 – 32.78** | **31.24 – 31.70** | **0** | **16/16 PASS** |
-| **Phase 5 (`fast_100m`)** | **200 / 100.0 MHz** | **64B / 流水化 PHY + CDC** | **38.47 – 40.48** | **38.46 – 39.25** | **0** | **16/16 ALL PASS (0 bit 错)** |
+| **Phase 5 (`fast_100m`)** | **200 / 100.0 MHz** | **64B / 流水化 PHY + CDC** | **38.47 – 40.48** | **38.46 – 39.25** | **0** | **16/16 PASS** |
+| **Phase 6 (`fast_133m`)** | **133.33 / 133.33 MHz** | **64B / 1× DDR-SCLK PHY** | **48.50 – 49.78** | **46.64 – 47.39** | **0** | **16/16 ALL PASS (0 bit 错)** |
 
 ---
 
-## 5. 分级发布选型对比（`compact_62m5` vs `fast_80m` vs `fast_100m`）
+## 5. 分级发布选型对比（`compact_62m5` / `fast_80m` / `fast_100m` / `fast_133m`）
 
-| 维度 | `compact_62m5`（紧凑单域版） | `fast_80m`（高速 80M 版） | `fast_100m`（极速 100M 版） |
-| :--- | :--- | :--- | :--- |
-| 顶层与构建脚本 | `psram_usb3ip_top` / `build_psram_usb3ip.tcl` | `psram_usb3ip_fast80_top` / `build_psram_usb3ip_fast80.tcl` | `psram_usb3ip_fast80_top` / `build_psram_usb3ip_exp.tcl fast100_pipe 200 20.000 5.000 0 1 1` |
-| PSRAM SCLK | 62.5 MHz（与 USB3 125 MHz 同域） | 80.0 MHz（160 MHz MMCM + CDC） | 100.0 MHz（200 MHz MMCM + CDC） |
-| 额外时钟 / CDC 资源 | 0 额外 MMCM，0 异步 FIFO | +1 `MMCME2_ADV`，+2 `async_fifo` | +1 `MMCME2_ADV`，+2 `async_fifo` |
-| PSRAM Core+PHY (`u_core+u_phy`) | `594` LUT / `359` FF / `0` BRAM | `552` LUT / `360` FF / `0` BRAM | `537` LUT / `361` FF / `0` BRAM |
-| PSRAM 子系统（不含 `u_usb3`） | `857` LUT / `853` FF / `0` BRAM | `921` LUT / `933` FF / `0` BRAM | `898` LUT / `922` FF / `0` BRAM |
-| 全片 LUT / FF / BRAM (`xc7a35t`) | `7,132` (34.29%) / `6,291` (15.12%) / `21` | `7,151` (34.38%) / `6,372` (15.32%) / `21` | `7,135` (34.30%) / `6,360` (15.29%) / `21` |
-| 时序收敛 (`WNS` / `WHS`) | `+0.794 ns` / `+0.047 ns` | `+0.210 ns` / `+0.065 ns` | `+0.139 ns` / `+0.043 ns` |
-| 实测吞吐（写 / 读） | `25.42–26.10` / `24.72–24.92 MB/s` | `31.44–32.78` / `31.24–31.70 MB/s` | `38.47–40.48` / `38.46–39.25 MB/s` |
-| 适用场景 | 无 MMCM/CDC 最简部署 | 通用高余量 80 MHz 生产基线 | 追求 ~40 MB/s 实板最高吞吐 |
+| 维度 | `compact_62m5`（紧凑单域版） | `fast_80m`（高速 80M 版） | `fast_100m`（高速 100M 版） | `fast_133m`（旗舰 133M DDR 版） |
+| :--- | :--- | :--- | :--- | :--- |
+| 顶层与构建脚本 | `psram_usb3ip_top` / `build_psram_usb3ip.tcl` | `psram_usb3ip_fast80_top` / `build_psram_usb3ip_fast80.tcl` | `psram_usb3ip_fast80_top` / `build_psram_usb3ip_exp.tcl fast100_pipe 200 20.000 5.000 0 1 1` | `psram_usb3ip_fast80_top` / `build_psram_usb3ip_exp.tcl fast133_ddr_p135 133 16.000 6.000 0 1 1 1 135.000 6.000` |
+| PSRAM 逻辑 / SCLK | 125 / 62.5 MHz（同域） | 160 / 80.0 MHz（2× PHY） | 200 / 100.0 MHz（2× PHY） | **133.33 / 133.33 MHz（1× DDR PHY）** |
+| 额外时钟 / CDC 资源 | 0 额外 MMCM，0 异步 FIFO | +1 MMCM，+2 `async_fifo` | +1 MMCM，+2 `async_fifo` | +1 MMCM（含 135° RX 抽头），+2 `async_fifo` |
+| PSRAM Core+PHY (`u_core+u_phy`) | `594` LUT / `359` FF / `0` BRAM | `552` LUT / `360` FF / `0` BRAM | `537` LUT / `361` FF / `0` BRAM | **`537` LUT / `359` FF / `0` BRAM** |
+| PSRAM 子系统（不含 `u_usb3`） | `857` LUT / `853` FF / `0` BRAM | `921` LUT / `933` FF / `0` BRAM | `898` LUT / `922` FF / `0` BRAM | **`900` LUT / `920` FF / `0` BRAM** |
+| 全片 LUT / FF / BRAM (`xc7a35t`) | `7,132` (34.29%) / `6,291` (15.12%) / `21` | `7,151` (34.38%) / `6,372` (15.32%) / `21` | `7,135` (34.30%) / `6,360` (15.29%) / `21` | **`7,149` (34.37%) / `6,358` (15.28%) / `21`** |
+| 时序收敛 (`WNS` / `WHS`) | `+0.794 ns` / `+0.047 ns` | `+0.210 ns` / `+0.065 ns` | `+0.139 ns` / `+0.043 ns` | **`+0.064 ns` / `+0.063 ns`** |
+| 实测吞吐（写 / 读） | `25.42–26.10` / `24.72–24.92 MB/s` | `31.44–32.78` / `31.24–31.70 MB/s` | `38.47–40.48` / `38.46–39.25 MB/s` | **`48.50–49.78` / `46.64–47.39 MB/s`** |
+| 适用场景 | 无 MMCM/CDC 最简部署 | 通用高余量 80 MHz 基线 | 无需 RX 相移的 100 MHz 版 | 满血 133 MHz 最高吞吐（ESP-PSRAM64H） |
 
 ### 5.1 控制器资源压缩（P0+P1+P2 LUTRAM 与窄计数器优化）
 - **`psram_ctrl_core.v`**：将 64B `wbuf`（16×32b）与 `rbuf`（4×16×8b 分体）改为 `(* ram_style = "distributed" *)` 分布式 LUTRAM（单读口地址复用 + 无复位写口，保持出口寄存），`pwcnt` 宽 32→15 bit，消除 `wlen`/`raddr`/`rlen` 重复请求寄存，`idbuf` 收缩为 2 字节（MFID+KGD）。
-- **`psram_phy_stream.v`**：`tcem_cnt`/`hold_cnt`/`guard_cnt` 参数化位宽并移除死寄存器 `wait_start`；`S_PREP`/`S_START` 两级流水兼顾 200 MHz 收敛与零额外面积膨胀。
+- **`psram_phy_stream.v` / `psram_phy_ddr.v`**：`tcem_cnt`/`hold_cnt`/`guard_cnt` 参数化位宽并移除死寄存器 `wait_start`；`psram_phy_ddr` 保持 537 LUT / 359 FF 零面积膨胀的同时将有效时钟速率翻倍至 1× DDR-SCLK。
 - **实测收益（`u_core + u_phy`）**：
-  - `fast_100m`（100 MHz SCLK）：**`537 LUT / 361 FF`**（0 BRAM），PSRAM 全子系统（含 Bridge+CDC+Top）仅 `898 LUT / 922 FF`。
+  - `fast_133m`（133.33 MHz 1× DDR SCLK）：**`537 LUT / 359 FF`**（0 BRAM），PSRAM 全子系统（含 Bridge+CDC+Top）仅 `900 LUT / 920 FF`。
+  - `fast_100m`（100 MHz 2× SCLK）：**`537 LUT / 361 FF`**（0 BRAM），PSRAM 全子系统 `898 LUT / 922 FF`。
   - `fast_80m`：`927 LUT / 1,424 FF` → **`552 LUT / 360 FF`**（**-375 LUT / -40.5%**，**-1,064 FF / -74.7%**）。
   - `compact_62m5`：`1,042 LUT / 1,423 FF` → **`594 LUT / 359 FF`**（**-448 LUT / -43.0%**，**-1,064 FF / -74.8%**）。
 
 ---
 
-## 6. 物理信号完整性与 133 MHz 下一代架构路线
+## 6. 物理信号完整性与后续演进建议
 
-- 在当前开发板带数厘米逻辑分析仪飞线的条件下，**100 MHz SCLK**（`DRIVE 8`, `SLEW FAST`, `ODDR` + `IOB=TRUE`, `RX_EXTRA_CYC=0`）已通过 8 轮全片 8 MiB + 16 MiB 连续回读校验（0 bit 错，写最高 `40.48 MB/s`、读最高 `39.25 MB/s`）。
-- **面向 ESP-PSRAM64H 的 133 MHz SCLK 演进路径（无需 266 MHz 逻辑时钟）**：
-  - ESP-PSRAM64H（3.3V）官方手册明确支持 **133 MHz** 非跨页突发（跨 1 KB 页上限 84 MHz；由于本设计已在 PHY 硬件自动切分 1 KB 页边界，满足非跨页条件）。
-  - 现行 `psram_phy_stream` 为半速率架构（`psram_clk = 2×SCLK`），因此在 100 MHz 以上会受 Artix-7 Fabric 频率限制；若要冲击 **133 MHz SCLK**，正确方案是改为 **1× 速率 DDR-SCLK 架构**：核心逻辑与 IOB 全部跑在 **133 MHz（7.5 ns 周期，比 200 MHz 更容易收敛）**，通过 `ODDR` 在单拍内输出完整 SCLK 周期（`D1=1, D2=0` 或反相移相满足建立/保持时间）。
-  - 对于多料号兼容所需的低速初始化/读 ID（如 ≤33 MHz），无需异步切时钟，可直接在 `ODDR` 侧用 **时钟使能分频（Clock-Enable / 4 分频脉冲）** 或 `BUFGMUX` 无毛刺切换完成；高速读采样窗口通过 MMCM 相移读时钟（`CLKOUT1`）或 `IDELAYE2` 标定即可。
+- 在当前开发板带数厘米逻辑分析仪飞线的条件下，**133.33 MHz SCLK（`fast_133m`）** 通过 `ODDR` 中心对齐 TX 与 `+135°` 相移 RX 采样时钟，已稳定通过 8 轮全片 8 MiB + 16 MiB 连续回读校验（0 bit 错，写 `48.50–49.78 MB/s`、读 `46.64–47.39 MB/s`），未触发飞线信号完整性瓶颈。
+- 若后续需要进一步扩大不同 PCB 走线长度 / 温度下的读采样裕量，可在上电初始化阶段增加自动相位扫描（`PSEN/PSINCDEC` 动态调相或 4 档相位自检），或针对 `psram_axi4_wrap` 按需补充同地址 RAW/WAR 并发保序锁（`EN_HAZARD_BARRIER`）。

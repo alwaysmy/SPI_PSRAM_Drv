@@ -24,7 +24,10 @@ module psram_usb3ip_fast80_top #(
     parameter real    MMCM_DIV_F         = 5.000,
     parameter integer RX_EXTRA_CYC       = 0,
     parameter integer ENABLE_SELFTEST    = 1,
-    parameter integer ENABLE_DEBUG_STATS = 1
+    parameter integer ENABLE_DEBUG_STATS = 1,
+    parameter integer USE_DDR_PHY        = 0,
+    parameter real    RX_CLK_PHASE       = 0.000,
+    parameter integer MMCM_RX_DIV        = 6
 )(
     input  wire        sys_clk,       // 50MHz（E15）——PHY 复位域、POR 与 160MHz MMCM 参考时钟
     input  wire        gtx_refclk_p,  // 125MHz（B6）
@@ -58,9 +61,10 @@ module psram_usb3ip_fast80_top #(
     end
     wire por_rst_n = por_rst_n_r;
 
-    //================== 独立 160MHz PSRAM MMCM（50MHz * 16 / 5 = 160MHz, VCO=800MHz）==================
+    //================== 独立 PSRAM MMCM ==================
     wire mmcm_fb_out, mmcm_fb_bufg;
     wire psram_clk_unbuf, psram_clk;
+    wire psram_rx_clk_unbuf, psram_rx_clk;
     wire psram_mmcm_locked;
 
     MMCME2_ADV #(
@@ -74,6 +78,9 @@ module psram_usb3ip_fast80_top #(
         .CLKOUT0_DIVIDE_F     (MMCM_DIV_F),
         .CLKOUT0_DUTY_CYCLE   (0.500),
         .CLKOUT0_PHASE        (0.000),
+        .CLKOUT1_DIVIDE       (MMCM_RX_DIV),
+        .CLKOUT1_DUTY_CYCLE   (0.500),
+        .CLKOUT1_PHASE        (RX_CLK_PHASE),
         .REF_JITTER1          (0.010)
     ) u_psram_mmcm (
         .CLKIN1               (sys_clk_bufg),
@@ -84,7 +91,7 @@ module psram_usb3ip_fast80_top #(
         .CLKFBOUTB            (),
         .CLKOUT0              (psram_clk_unbuf),
         .CLKOUT0B             (),
-        .CLKOUT1              (),
+        .CLKOUT1              (psram_rx_clk_unbuf),
         .CLKOUT1B             (),
         .CLKOUT2              (),
         .CLKOUT2B             (),
@@ -113,6 +120,14 @@ module psram_usb3ip_fast80_top #(
 
     BUFG u_mmcm_fb_bufg    (.I(mmcm_fb_out),     .O(mmcm_fb_bufg));
     BUFG u_psram_clk_bufg  (.I(psram_clk_unbuf), .O(psram_clk));
+
+    generate
+        if (USE_DDR_PHY != 0 && RX_CLK_PHASE != 0.000) begin : g_rx_clk_bufg
+            BUFG u_psram_rx_clk_bufg (.I(psram_rx_clk_unbuf), .O(psram_rx_clk));
+        end else begin : g_rx_clk_same
+            assign psram_rx_clk = psram_clk;
+        end
+    endgenerate
 
     // psram_clk 域同步释放复位
     reg [2:0] psram_rst_cnt;
@@ -343,23 +358,45 @@ module psram_usb3ip_fast80_top #(
         .qpi_mode(qpi_mode)
     );
 
-    psram_phy_stream #(
-        .CLK_FREQ_MHZ(PSRAM_CLK_MHZ),
-        .TCEM_US(TCEM_US),
-        .TCPH_NS(TCPH_NS),
-        .TCHD_NS(TCHD_NS),
-        .PAGE_BYTES(PAGE_BYTES),
-        .FORCE_SLOW(FORCE_SLOW),
-        .RX_EXTRA_CYC(RX_EXTRA_CYC)
-    ) u_phy (
-        .clk(psram_clk), .rst_n(psram_rst_n),
-        .txn_req(txn_req), .txn_gnt(txn_gnt), .txn_wr(txn_wr), .txn_cmd(txn_cmd),
-        .txn_addr(txn_addr), .txn_len(txn_len), .txn_done(txn_done), .txn_err(txn_err),
-        .txn_qcmd(txn_qcmd), .qpi_mode(qpi_mode),
-        .wbyte(wbyte), .wbyte_valid(wbyte_valid), .wbyte_ready(wbyte_ready),
-        .rbyte(rbyte), .rbyte_valid(rbyte_valid), .rbyte_ready(rbyte_ready),
-        .csn(psram_csn), .sclk(psram_sclk), .io(psram_io)
-    );
+    generate
+        if (USE_DDR_PHY != 0) begin : g_phy_ddr
+            psram_phy_ddr #(
+                .CLK_FREQ_MHZ(PSRAM_CLK_MHZ),
+                .TCEM_US(TCEM_US),
+                .TCPH_NS(TCPH_NS),
+                .TCHD_NS(TCHD_NS),
+                .PAGE_BYTES(PAGE_BYTES),
+                .FORCE_SLOW(FORCE_SLOW),
+                .RX_EXTRA_CYC(RX_EXTRA_CYC)
+            ) u_phy (
+                .clk(psram_clk), .rx_clk(psram_rx_clk), .rst_n(psram_rst_n),
+                .txn_req(txn_req), .txn_gnt(txn_gnt), .txn_wr(txn_wr), .txn_cmd(txn_cmd),
+                .txn_addr(txn_addr), .txn_len(txn_len), .txn_done(txn_done), .txn_err(txn_err),
+                .txn_qcmd(txn_qcmd), .qpi_mode(qpi_mode),
+                .wbyte(wbyte), .wbyte_valid(wbyte_valid), .wbyte_ready(wbyte_ready),
+                .rbyte(rbyte), .rbyte_valid(rbyte_valid), .rbyte_ready(rbyte_ready),
+                .csn(psram_csn), .sclk(psram_sclk), .io(psram_io)
+            );
+        end else begin : g_phy_stream
+            psram_phy_stream #(
+                .CLK_FREQ_MHZ(PSRAM_CLK_MHZ),
+                .TCEM_US(TCEM_US),
+                .TCPH_NS(TCPH_NS),
+                .TCHD_NS(TCHD_NS),
+                .PAGE_BYTES(PAGE_BYTES),
+                .FORCE_SLOW(FORCE_SLOW),
+                .RX_EXTRA_CYC(RX_EXTRA_CYC)
+            ) u_phy (
+                .clk(psram_clk), .rst_n(psram_rst_n),
+                .txn_req(txn_req), .txn_gnt(txn_gnt), .txn_wr(txn_wr), .txn_cmd(txn_cmd),
+                .txn_addr(txn_addr), .txn_len(txn_len), .txn_done(txn_done), .txn_err(txn_err),
+                .txn_qcmd(txn_qcmd), .qpi_mode(qpi_mode),
+                .wbyte(wbyte), .wbyte_valid(wbyte_valid), .wbyte_ready(wbyte_ready),
+                .rbyte(rbyte), .rbyte_valid(rbyte_valid), .rbyte_ready(rbyte_ready),
+                .csn(psram_csn), .sclk(psram_sclk), .io(psram_io)
+            );
+        end
+    endgenerate
 
     // 写 open 保持到 wr_fifo 完全排空，保证关流后零丢字
     wire bridge_w_open = w_open_psram || !wr_fifo_empty;
