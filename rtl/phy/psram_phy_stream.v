@@ -71,6 +71,12 @@ module psram_phy_stream #(
     localparam integer GUARD_CYCLES = ((TCPH_NS * CLK_FREQ_MHZ + 999) / 1000 < 2)
                                       ? 2 : ((TCPH_NS * CLK_FREQ_MHZ + 999) / 1000);
     localparam integer TCEM_CYCLES  = TCEM_US * CLK_FREQ_MHZ;
+    localparam integer TCEM_LAST    = TCEM_CYCLES - 1;
+    localparam integer HOLD_LAST    = HOLD_CYCLES - 1;
+    localparam integer GUARD_LAST   = GUARD_CYCLES - 1;
+    localparam integer TCEM_W       = (TCEM_CYCLES < 2)  ? 1 : $clog2(TCEM_CYCLES + 1);
+    localparam integer HOLD_W       = (HOLD_CYCLES < 2)  ? 1 : $clog2(HOLD_CYCLES);
+    localparam integer GUARD_W      = (GUARD_CYCLES < 2) ? 1 : $clog2(GUARD_CYCLES);
 
     // -------------------------------------------------------------------------
     // init 阶段判定（qpi_mode 拉高前全部走 <=33MHz 慢速分频）
@@ -107,18 +113,18 @@ module psram_phy_stream #(
     // -------------------------------------------------------------------------
     // tCEM 看门狗（监控实际引脚 csn）
     // -------------------------------------------------------------------------
-    reg [15:0] tcem_cnt;
-    wire       cs_low = ~csn;
+    reg [TCEM_W-1:0] tcem_cnt;
+    wire             cs_low = ~csn;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            tcem_cnt <= 16'd0;
+            tcem_cnt <= {TCEM_W{1'b0}};
             txn_err  <= 1'b0;
         end else if (cs_low) begin
-            if (tcem_cnt < TCEM_CYCLES[15:0])
-                tcem_cnt <= tcem_cnt + 16'd1;
-            txn_err <= (tcem_cnt >= TCEM_CYCLES[15:0] - 16'd1);
+            if (tcem_cnt < TCEM_CYCLES[TCEM_W-1:0])
+                tcem_cnt <= tcem_cnt + {{(TCEM_W-1){1'b0}}, 1'b1};
+            txn_err <= (tcem_cnt >= TCEM_LAST[TCEM_W-1:0]);
         end else begin
-            tcem_cnt <= 16'd0;
+            tcem_cnt <= {TCEM_W{1'b0}};
             txn_err  <= 1'b0;
         end
     end
@@ -140,14 +146,13 @@ module psram_phy_stream #(
     reg [15:0] seg_bytes;
 
     // 串行相位计数器（支持最大 256B QPI = 526 ticks，11 位足够）
-    reg [10:0] tick;
-    reg [10:0] wait_start;
-    reg [10:0] data_start;
-    reg [10:0] final_tick;
-    reg        sck_lead;
-    reg [1:0]  div_cnt;
-    reg [7:0]  hold_cnt;
-    reg [7:0]  guard_cnt;
+    reg [10:0]        tick;
+    reg [10:0]        data_start;
+    reg [10:0]        final_tick;
+    reg               sck_lead;
+    reg [1:0]         div_cnt;
+    reg [HOLD_W-1:0]  hold_cnt;
+    reg [GUARD_W-1:0] guard_cnt;
 
     wire div_hit   = (cur_sck_div == 2'd0) || (div_cnt >= cur_sck_div);
     wire tick_step = (st == S_RUN) && sck_lead && e_sck && div_hit && (tick < final_tick);
@@ -263,15 +268,14 @@ module psram_phy_stream #(
             remaining  <= 16'd0;
             seg_bytes  <= 16'd0;
             tick       <= 11'd0;
-            wait_start <= 11'd0;
             data_start <= 11'd0;
             final_tick <= 11'd0;
             e_sck      <= 1'b0;
             e_ce_n     <= 1'b1;
             sck_lead   <= 1'b0;
             div_cnt    <= 2'd0;
-            hold_cnt   <= 8'd0;
-            guard_cnt  <= 8'd0;
+            hold_cnt   <= {HOLD_W{1'b0}};
+            guard_cnt  <= {GUARD_W{1'b0}};
             tx_byte    <= 8'd0;
             tx_loaded  <= 1'b0;
             tx_left    <= 16'd0;
@@ -301,19 +305,16 @@ module psram_phy_stream #(
                     // 确定本段长度与相位边界
                     if (l_short) begin
                         seg_bytes  <= 16'd0;
-                        wait_start <= l_qpi ? 11'd2 : 11'd8;
                         data_start <= l_qpi ? 11'd2 : 11'd8;
                         final_tick <= l_qpi ? 11'd2 : 11'd8;
                         tx_left    <= 16'd0;
                     end else if (l_rdid) begin
                         seg_bytes  <= 16'd2;
-                        wait_start <= 11'd32;               // SPI 8 cmd + 24 addr
-                        data_start <= 11'd32;
+                        data_start <= 11'd32;               // SPI 8 cmd + 24 addr
                         final_tick <= 11'd48;               // + 16 bit (MFID + KGD)
                         tx_left    <= 16'd0;
                     end else begin
                         seg_bytes  <= next_seg_w;
-                        wait_start <= l_qpi ? 11'd8 : 11'd32;
                         data_start <= (l_qpi ? 11'd8 : 11'd32) + (l_wr ? 11'd0 : 11'd6);
                         final_tick <= (l_qpi ? 11'd8 : 11'd32) + (l_wr ? 11'd0 : 11'd6) +
                                       (l_qpi ? {next_seg_w[9:0], 1'b0} : {next_seg_w[7:0], 3'b000});
@@ -340,7 +341,7 @@ module psram_phy_stream #(
 
                     if (seg_done) begin
                         e_sck    <= 1'b0;
-                        hold_cnt <= 8'd0;
+                        hold_cnt <= {HOLD_W{1'b0}};
                         st       <= S_HOLD;
                     end else begin
                         div_cnt <= div_hit ? 2'd0 : div_cnt + 2'd1;
@@ -357,12 +358,12 @@ module psram_phy_stream #(
 
                 S_HOLD: begin
                     e_sck <= 1'b0;
-                    if (hold_cnt == HOLD_CYCLES[7:0] - 8'd1) begin
+                    if (hold_cnt == HOLD_LAST[HOLD_W-1:0]) begin
                         e_ce_n    <= 1'b1;                  // 结束 tCHD 保持，释放 CS#
-                        guard_cnt <= 8'd0;
+                        guard_cnt <= {GUARD_W{1'b0}};
                         st        <= S_GUARD;
                     end else begin
-                        hold_cnt <= hold_cnt + 8'd1;
+                        hold_cnt <= hold_cnt + {{(HOLD_W-1){1'b0}}, 1'b1};
                     end
                 end
 
@@ -370,8 +371,8 @@ module psram_phy_stream #(
                     e_sck  <= 1'b0;
                     e_ce_n <= 1'b1;
                     if (!csn) begin
-                        guard_cnt <= 8'd0;                  // 等待 IOB csn 实际拉高
-                    end else if (guard_cnt == GUARD_CYCLES[7:0] - 8'd1) begin
+                        guard_cnt <= {GUARD_W{1'b0}};       // 等待 IOB csn 实际拉高
+                    end else if (guard_cnt == GUARD_LAST[GUARD_W-1:0]) begin
                         if (!l_short && !l_rdid && (remaining > seg_bytes)) begin
                             remaining <= remaining - seg_bytes;
                             cur_addr  <= cur_addr + {8'd0, seg_bytes};
@@ -381,7 +382,7 @@ module psram_phy_stream #(
                             st       <= S_IDLE;
                         end
                     end else begin
-                        guard_cnt <= guard_cnt + 8'd1;
+                        guard_cnt <= guard_cnt + {{(GUARD_W-1){1'b0}}, 1'b1};
                     end
                 end
 

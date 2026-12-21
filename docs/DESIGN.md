@@ -89,10 +89,19 @@ dide_usb3_ip (Artix-7 GTP, 125 MHz usb_clk)
 | 顶层与构建脚本 | `psram_usb3ip_top` / `build_psram_usb3ip.tcl` | `psram_usb3ip_fast80_top` / `build_psram_usb3ip_fast80.tcl` |
 | PSRAM SCLK | 62.5 MHz（与 USB3 125 MHz 同域） | 80.0 MHz（独立 160 MHz MMCM + Gray CDC） |
 | 额外时钟 / CDC 资源 | 0 额外 MMCM，0 异步 FIFO | +1 `MMCME2_ADV`，+2 `async_fifo` (LUTRAM) |
-| LUT / FF / BRAM (`xc7a35t`) | `7,543` (36.26%) / `7,355` (17.68%) / `21` (42%) | `7,507 (36.09%)` / `7,436 (17.88%)` / `21 (42.00%)` |
-| 时序收敛 (`WNS` / `WHS`) | `+0.220 ns` / `+0.069 ns` (0 DRC Errors) | `+0.198 ns` / `+0.028 ns` (0 DRC Errors) |
-| 实测吞吐（写 / 读） | `25.42–26.10` / `24.72–24.92 MB/s` | `31.59 – 32.78 MB/s` / `31.24 – 31.70 MB/s` |
+| PSRAM Core+PHY (`u_core+u_phy`) | `594` LUT (46 LUTRAM) / `359` FF / `0` BRAM | `552` LUT (46 LUTRAM) / `360` FF / `0` BRAM |
+| PSRAM 子系统（不含 `u_usb3`） | `857` LUT / `853` FF / `0` BRAM | `921` LUT / `933` FF / `0` BRAM（含 CDC） |
+| 全片 LUT / FF / BRAM (`xc7a35t`) | `7,132` (34.29%) / `6,291` (15.12%) / `21` (42%) | `7,151` (34.38%) / `6,372` (15.32%) / `21` (42%) |
+| 时序收敛 (`WNS` / `WHS`) | `+0.794 ns` / `+0.047 ns` (0 DRC Errors) | `+0.210 ns` / `+0.065 ns` (0 DRC Errors) |
+| 实测吞吐（写 / 读） | `25.42–26.10` / `24.72–24.92 MB/s` | `31.44–32.78 MB/s` / `31.24–31.70 MB/s` |
 | 适用场景 | 时钟/MMCM 资源紧张、追求最简无 CDC 部署 | 追求更高吞吐（80 MHz 下实板厘米级飞线亦 0 误码） |
+
+### 5.1 控制器资源压缩（P0+P1+P2 LUTRAM 与窄计数器优化）
+- **`psram_ctrl_core.v`**：将 64B `wbuf`（16×32b）与 `rbuf`（4×16×8b 分体）改为 `(* ram_style = "distributed" *)` 分布式 LUTRAM（单读口地址复用 + 无复位写口，保持出口寄存），`pwcnt` 宽 32→15 bit，消除 `wlen`/`raddr`/`rlen` 重复请求寄存，`idbuf` 收缩为 2 字节（MFID+KGD）。
+- **`psram_phy_stream.v`**：`tcem_cnt`/`hold_cnt`/`guard_cnt` 参数化位宽并移除死寄存器 `wait_start`。
+- **实测收益（`u_core + u_phy`）**：
+  - `fast_80m`：`927 LUT / 1,424 FF` → **`552 LUT / 360 FF`**（**-375 LUT / -40.5%**，**-1,064 FF / -74.7%**），且 `WNS` 从 `+0.198 ns` 改善至 `+0.210 ns`，`WHS` 从 `+0.028 ns` 改善至 `+0.065 ns`。
+  - `compact_62m5`：`1,042 LUT / 1,423 FF` → **`594 LUT / 359 FF`**（**-448 LUT / -43.0%**，**-1,064 FF / -74.8%**），`WNS` 从 `+0.220 ns` 提升至 `+0.794 ns`。
 
 ---
 

@@ -9,12 +9,13 @@
 | 顶层模块 | `psram_usb3ip_fast80_top` |
 | PSRAM 时钟 / SCLK | 160 MHz / 80.0 MHz（独立 `MMCME2_ADV` + Gray `async_fifo` CDC） |
 | 保守物料参数 | `TCEM_US=3`, `TCPH_NS=50`, `TCHD_NS=20`, `PAGE_BYTES=1024`, `BURST_BYTES=64` |
-| 时序收敛 | `WNS = +0.198 ns`, `WHS = +0.028 ns`, `TNS = 0.000`, `THS = 0.000` |
+| 时序收敛 | `WNS = +0.210 ns`, `WHS = +0.065 ns`, `TNS = 0.000`, `THS = 0.000` |
 | DRC 检查 | `0 Errors` |
-| 资源占用 | LUT `7,507 (36.09%)`, FF `7,436 (17.88%)`, BRAM `21 (42.00%)`, MMCM `2` |
-| 实测写入吞吐 | **`31.59 – 32.78 MB/s`**（8 MiB + 16 MiB 连续无背压全片写） |
+| PSRAM Core+PHY 占用 | `u_core + u_phy`：`552 LUT` (46 LUTRAM), `360 FF`, `0 BRAM`（含 CDC 子系统总计 `921 LUT / 933 FF`） |
+| 全片资源占用 | LUT `7,151` (34.38%), FF `6,372` (15.32%), BRAM `21` (42.00%), MMCM `2` |
+| 实测写入吞吐 | **`31.44 – 32.78 MB/s`**（8 MiB + 16 MiB 连续无背压全片写） |
 | 实测读取吞吐 | **`31.24 – 31.70 MB/s`**（8 MiB + 16 MiB 连续回读校验，`short=0`） |
-| 上板校验结果 | 8 轮 × (8 MiB + 16 MiB) = 192 MiB 写 + 192 MiB 读，**16/16 ALL PASS (0 bit 错)** |
+| 上板校验结果 | 原版 8 轮 (16/16) + LUTRAM 优化版 4 轮 (8/8) × (8 MiB + 16 MiB)，**ALL PASS (0 bit 错)** |
 
 ## 目录结构
 
