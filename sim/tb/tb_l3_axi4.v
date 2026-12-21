@@ -103,13 +103,23 @@ module tb_l3_axi4;
         end
     endtask
 
-    function [22:0] f_next_addr(input [22:0] a, input [2:0] sz);
+    function [22:0] f_next_addr(input [22:0] a, input [2:0] sz, input [1:0] burst, input integer nbeats);
+        reg [22:0] nxt;
+        reg [22:0] wbytes;
+        reg [22:0] wmask;
         begin
             case (sz)
-                3'd0:    f_next_addr = a + 23'd1;
-                3'd1:    f_next_addr = {a[22:1], 1'b0} + 23'd2;
-                default: f_next_addr = {a[22:2], 2'b00} + 23'd4;
+                3'd0:    nxt = a + 23'd1;
+                3'd1:    nxt = {a[22:1], 1'b0} + 23'd2;
+                default: nxt = {a[22:2], 2'b00} + 23'd4;
             endcase
+            if (burst == 2'b10) begin
+                wbytes = nbeats << sz;
+                wmask  = wbytes - 23'd1;
+                f_next_addr = (a & ~wmask) | (nxt & wmask);
+            end else begin
+                f_next_addr = nxt;
+            end
         end
     endfunction
 
@@ -185,7 +195,7 @@ module tb_l3_axi4;
                                      $time, word_base + g, k, g, rdata[8*g +: 8], eb);
                         end
                     end
-                    cur_a = f_next_addr(cur_a, sz);
+                    cur_a = f_next_addr(cur_a, sz, burst, nbeats);
                 end else begin
                     if (rdata !== 32'd0) begin
                         errors = errors + 1;
@@ -208,8 +218,8 @@ module tb_l3_axi4;
         end
     endtask
 
-    // 期望侧：严格按 AXI4 总线对齐基址 + WSTRB 应用写
-    task exp_apply_sz(input [22:0] addr, input integer nbeats, input [2:0] sz);
+    // 期望侧：严格按 AXI4 总线对齐基址 + WSTRB 应用写（支持 INCR / WRAP）
+    task exp_apply_burst(input [22:0] addr, input integer nbeats, input [2:0] sz, input [1:0] burst);
         integer k, g;
         reg [22:0] cur_a, word_base;
         begin
@@ -219,8 +229,14 @@ module tb_l3_axi4;
                 for (g = 0; g < BPB; g = g + 1)
                     if (bfm_wstrb[k][g])
                         exp_mem[word_base + g] = bfm_wdata[k][8*g +: 8];
-                cur_a = f_next_addr(cur_a, sz);
+                cur_a = f_next_addr(cur_a, sz, burst, nbeats);
             end
+        end
+    endtask
+
+    task exp_apply_sz(input [22:0] addr, input integer nbeats, input [2:0] sz);
+        begin
+            exp_apply_burst(addr, nbeats, sz, 2'b01);
         end
     endtask
 
@@ -320,12 +336,19 @@ module tb_l3_axi4;
         axi_read(23'h0008F0, 12, 2'b01);
         if (errors == 0) $display("PASS: T5 read across chunks");
 
-        //---------------- T6 WRAP -> SLVERR 且不访问 core
-        beats_fill(2, 8'hF0, 4'b1111);
-        axi_write(23'h000A00, 2, 2'b10);
-        axi_read(23'h000A00, 2, 2'b10);
-        axi_read(23'h000A00, 2, 2'b01);        // 确认原数据未受 WRAP 写污染
-        if (errors == 0) $display("PASS: T6 WRAP write/read returns SLVERR cleanly");
+        //---------------- T6 非法 WRAP（len=2 非 2/4/8/16、非对齐地址）与 FIXED/RESERVED -> SLVERR 且不污染
+        beats_fill(3, 8'hF0, 4'b1111);
+        axi_write_sz(23'h000A00, 3, 3'd2, 2'b10, 2'b10); // illegal WRAP len=2 (3 beats)
+        axi_read_sz (23'h000A00, 3, 3'd2, 2'b10, 2'b10);
+        beats_fill(4, 8'hF1, 4'b1111);
+        axi_write_sz(23'h000A02, 4, 3'd2, 2'b10, 2'b10); // unaligned WRAP addr for size=2
+        axi_read_sz (23'h000A02, 4, 3'd2, 2'b10, 2'b10);
+        axi_write_sz(23'h000A00, 2, 3'd2, 2'b00, 2'b10); // FIXED
+        axi_read_sz (23'h000A00, 2, 3'd2, 2'b00, 2'b10);
+        axi_write_sz(23'h000A00, 2, 3'd2, 2'b11, 2'b10); // RESERVED
+        axi_read_sz (23'h000A00, 2, 3'd2, 2'b11, 2'b10);
+        axi_read(23'h000A00, 4, 2'b01);                  // 确认原数据未受非法突发污染
+        if (errors == 0) $display("PASS: T6 illegal WRAP / FIXED / RESERVED return SLVERR cleanly");
 
         //---------------- T7 四车道单字节写读（AWSIZE/ARSIZE=0，防 0x1001 写到 0x1002 的静默损坏）
         beat_set(0, 32'h00000011, 4'b0001); exp_apply_sz(23'h000B00, 1, 3'd0); axi_write_sz(23'h000B00, 1, 3'd0, 2'b01, 2'b00);
@@ -356,7 +379,67 @@ module tb_l3_axi4;
         axi_read_sz (23'h7FFC00, 1, 3'd2, 2'b01, 2'b10);
         axi_write_sz(23'h7FFBF8, 4, 3'd2, 2'b01, 2'b10);  // 跨入保留区边界
         axi_write_sz(23'h000100, 1, 3'd3, 2'b01, 2'b10);  // SIZE=3 (>4B) 非法
+        axi_write_sz(23'h7FFC04, 4, 3'd2, 2'b10, 2'b10);  // WRAP 落在保留区内
+        axi_read_sz (23'h7FFC04, 4, 3'd2, 2'b10, 2'b10);
         if (errors == 0) $display("PASS: T9 reserved-region & illegal-size guard");
+
+        //---------------- T10 原生 WRAP 突发（2/4/8/16 拍 × size=0/1/2 + 3-chunk 64B 回绕 + 部分 WSTRB）
+        // T10a: 2-beat x 4B WRAP from 0xD04 (0xD04 -> 0xD00)
+        beats_fill(2, 8'h21, 4'b1111);
+        exp_apply_burst(23'h000D04, 2, 3'd2, 2'b10);
+        axi_write_sz(23'h000D04, 2, 3'd2, 2'b10, 2'b00);
+        axi_read_sz (23'h000D04, 2, 3'd2, 2'b10, 2'b00);
+        axi_read    (23'h000D00, 2, 2'b01);
+
+        // T10b: 4-beat x 4B WRAP from 0xD1C (0xD1C -> 0xD10 -> 0xD14 -> 0xD18) with partial WSTRB
+        beat_set(0, 32'hA1A2A3A4, 4'b1101);
+        beat_set(1, 32'hB1B2B3B4, 4'b0000);
+        beat_set(2, 32'hC1C2C3C4, 4'b1010);
+        beat_set(3, 32'hD1D2D3D4, 4'b1111);
+        exp_apply_burst(23'h000D1C, 4, 3'd2, 2'b10);
+        axi_write_sz(23'h000D1C, 4, 3'd2, 2'b10, 2'b00);
+        axi_read_sz (23'h000D1C, 4, 3'd2, 2'b10, 2'b00);
+        axi_read    (23'h000D10, 4, 2'b01);
+
+        // T10c: 8-beat x 4B (32B) WRAP from 0xD34 (0xD34..0xD3C -> 0xD20..0xD30)
+        beats_fill(8, 8'h51, 4'b1111);
+        exp_apply_burst(23'h000D34, 8, 3'd2, 2'b10);
+        axi_write_sz(23'h000D34, 8, 3'd2, 2'b10, 2'b00);
+        axi_read_sz (23'h000D34, 8, 3'd2, 2'b10, 2'b00);
+        axi_read    (23'h000D20, 8, 2'b01);
+
+        // T10d: 16-beat x 4B (64B) WRAP from 0xE04 (3 core chunks under BURST_BYTES=32: 0xE04..0xE20, 0xE24..0xE3C, 0xE00)
+        beats_fill(16, 8'h71, 4'b1111);
+        exp_apply_burst(23'h000E04, 16, 3'd2, 2'b10);
+        axi_write_sz(23'h000E04, 16, 3'd2, 2'b10, 2'b00);
+        axi_read_sz (23'h000E04, 16, 3'd2, 2'b10, 2'b00);
+        axi_read_sz (23'h000E28, 16, 3'd2, 2'b10, 2'b00);
+        axi_read    (23'h000E00, 16, 2'b01);
+
+        // T10e: 4-beat x 2B narrow WRAP from 0xE46 (0xE46 -> 0xE40 -> 0xE42 -> 0xE44)
+        beat_set(0, 32'h11220000, 4'b1100);
+        beat_set(1, 32'h00003344, 4'b0011);
+        beat_set(2, 32'h55660000, 4'b1100);
+        beat_set(3, 32'h00007788, 4'b0011);
+        exp_apply_burst(23'h000E46, 4, 3'd1, 2'b10);
+        axi_write_sz(23'h000E46, 4, 3'd1, 2'b10, 2'b00);
+        axi_read_sz (23'h000E46, 4, 3'd1, 2'b10, 2'b00);
+        axi_read    (23'h000E40, 2, 2'b01);
+
+        // T10f: 8-beat x 1B narrow WRAP from 0xE55 (0xE55..0xE57 -> 0xE50..0xE54)
+        beat_set(0, 32'h00009100, 4'b0010); // 0xE55 -> lane 1
+        beat_set(1, 32'h00920000, 4'b0100); // 0xE56 -> lane 2
+        beat_set(2, 32'h93000000, 4'b1000); // 0xE57 -> lane 3
+        beat_set(3, 32'h00000094, 4'b0001); // 0xE50 -> lane 0
+        beat_set(4, 32'h00009500, 4'b0010); // 0xE51 -> lane 1
+        beat_set(5, 32'h00960000, 4'b0100); // 0xE52 -> lane 2
+        beat_set(6, 32'h97000000, 4'b1000); // 0xE53 -> lane 3
+        beat_set(7, 32'h00000098, 4'b0001); // 0xE54 -> lane 0
+        exp_apply_burst(23'h000E55, 8, 3'd0, 2'b10);
+        axi_write_sz(23'h000E55, 8, 3'd0, 2'b10, 2'b00);
+        axi_read_sz (23'h000E55, 8, 3'd0, 2'b10, 2'b00);
+        axi_read    (23'h000E50, 2, 2'b01);
+        if (errors == 0) $display("PASS: T10 native WRAP 2/4/8/16-beat (32b/16b/8b + 3-chunk + partial strb)");
 
         if (errors == 0) $display("\n==== L3-AXI4 ALL PASS ====\n");
         else $display("\n==== L3-AXI4 FAIL: %0d errors ====\n", errors);

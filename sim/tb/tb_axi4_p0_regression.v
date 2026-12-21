@@ -365,6 +365,124 @@ module tb_axi4_p0_regression;
         @(posedge clk);
         $display("PASS T6: early/missing WLAST cleanly flagged SLVERR (errs=%0d)", errs);
 
+        // T7: Concurrent WRAP + INCR RAW/WAR ordering (WRAP starts at 0x23C, wraps to 0x200..0x23B)
+        // First: WRAP write 16 beats from 0x23C (covers [0x200, 0x240)), then INCR read 0x200 mid-write
+        awid    <= 4'h3;
+        awaddr  <= 23'h00023C;
+        awlen   <= 8'd15;
+        awburst <= 2'b10; // WRAP
+        awvalid <= 1'b1;
+        @(posedge clk);
+        while (!awready) @(posedge clk);
+        awvalid <= 1'b0;
+
+        for (i = 0; i < 16; i = i + 1) begin
+            wvalid <= 1'b1;
+            wstrb  <= 4'hF;
+            // beat 0 -> 0x23C (word 15), beat 1 -> 0x200 (word 0), ..., beat 15 -> 0x238 (word 14)
+            wdata  <= 32'hE700_0000 ^ (((i + 15) % 16) * 32'h0001_0001);
+            wlast  <= (i == 15);
+            if (i == 4) begin
+                // Issue INCR read to wrapped-down address 0x200 while WRAP write is still in flight!
+                arid    <= 4'h3;
+                araddr  <= 23'h000200;
+                arlen   <= 8'd15;
+                arburst <= 2'b01; // INCR
+                arvalid <= 1'b1;
+            end
+            @(posedge clk);
+            while (!wready) @(posedge clk);
+            if (arvalid && arready) arvalid <= 1'b0;
+        end
+        wvalid <= 1'b0;
+        wlast  <= 1'b0;
+
+        begin : t7_raw_join
+            integer r_got, b_got;
+            r_got = 0; b_got = 0;
+            rready <= 1'b1;
+            while (r_got < 16 || b_got == 0) begin
+                @(posedge clk);
+                if (arvalid && arready) arvalid <= 1'b0;
+                if (bvalid && bready) begin
+                    if (bresp !== 2'b00 || bid !== 4'h3) begin
+                        $display("FAIL T7 RAW B: bid=%h bresp=%b", bid, bresp);
+                        errs = errs + 1;
+                    end
+                    b_got = 1;
+                end
+                if (rvalid && rready) begin
+                    exp_word = 32'hE700_0000 ^ (r_got * 32'h0001_0001);
+                    if (rdata !== exp_word || rid !== 4'h3 || rresp !== 2'b00) begin
+                        $display("FAIL T7 WRAP-RAW beat %0d: got=%h exp=%h rresp=%b", r_got, rdata, exp_word, rresp);
+                        errs = errs + 1;
+                    end
+                    r_got = r_got + 1;
+                end
+            end
+        end
+
+        // Second: WRAP read 16 beats from 0x23C with backpressure, concurrent INCR write to 0x200 (WAR)
+        arid    <= 4'h4;
+        araddr  <= 23'h00023C;
+        arlen   <= 8'd15;
+        arburst <= 2'b10; // WRAP
+        arvalid <= 1'b1;
+        rready  <= 1'b0;
+        @(posedge clk);
+        while (!arready) @(posedge clk);
+        arvalid <= 1'b0;
+
+        repeat (5) @(posedge clk);
+        awid    <= 4'h4;
+        awaddr  <= 23'h000200;
+        awlen   <= 8'd15;
+        awburst <= 2'b01; // INCR
+        awvalid <= 1'b1;
+        begin : t7_war_join
+            integer r_got, w_sent, b_got;
+            r_got = 0; w_sent = 0; b_got = 0;
+            stall_cyc = 0;
+            while (r_got < 16 || b_got == 0) begin
+                stall_cyc = stall_cyc + 1;
+                rready <= ((stall_cyc % 3) == 0);
+                if (awvalid && awready) begin
+                    awvalid <= 1'b0;
+                    wvalid  <= 1'b1;
+                    wstrb   <= 4'hF;
+                    wdata   <= 32'hF800_0000 ^ (w_sent * 32'h0010_0001);
+                    wlast   <= (w_sent == 15);
+                end else if (wvalid && wready) begin
+                    w_sent = w_sent + 1;
+                    if (w_sent == 16) begin
+                        wvalid <= 1'b0;
+                        wlast  <= 1'b0;
+                    end else begin
+                        wdata <= 32'hF800_0000 ^ (w_sent * 32'h0010_0001);
+                        wlast <= (w_sent == 15);
+                    end
+                end
+                @(posedge clk);
+                if (bvalid && bready) begin
+                    if (bresp !== 2'b00 || bid !== 4'h4) begin
+                        $display("FAIL T7 WAR B: bid=%h bresp=%b", bid, bresp);
+                        errs = errs + 1;
+                    end
+                    b_got = 1;
+                end
+                if (rvalid && rready) begin
+                    exp_word = 32'hE700_0000 ^ (((r_got + 15) % 16) * 32'h0001_0001);
+                    if (rdata !== exp_word || rid !== 4'h4 || rresp !== 2'b00) begin
+                        $display("FAIL T7 WRAP-WAR beat %0d: got=%h exp=%h", r_got, rdata, exp_word);
+                        errs = errs + 1;
+                    end
+                    r_got = r_got + 1;
+                end
+            end
+        end
+        rready <= 1'b1;
+        $display("PASS T7: concurrent WRAP+INCR RAW/WAR ordering verified (errs=%0d)", errs);
+
         if (errs == 0)
             $display("==== AXI4 P0 REGRESSION ALL PASS ====");
         else

@@ -56,3 +56,4 @@ tools/PsramWinUsbTest/obj/
 release/*/host/
 .worktree/
 
+sim/msim_work/

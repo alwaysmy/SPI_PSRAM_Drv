@@ -283,23 +283,36 @@ module tb_l3_axi4;
         axi_read(23'h0008F0, 12, 2'b01);      // 从前面跨进来
         if (errors == 0) $display("PASS: T5 read across chunks");
 
-        //---------------- T6 WRAP -> SLVERR
-        beats_fill(2, 8'hF0, 4'b1111);
-        axi_write(23'h000A00, 2, 2'b10);      // 写 WRAP：期望 SLVERR、数据不落
+        //---------------- T6 非法 WRAP (nbeats=3) 与 FIXED -> SLVERR
+        beats_fill(3, 8'hF0, 4'b1111);
+        axi_write(23'h000A00, 3, 2'b10);      // 非法长度 WRAP：期望 SLVERR、数据不落
         if (bresp !== 2'b10) begin
             errors = errors + 1;
-            $display("[%0t] ERR wrap-write bresp=%b (exp SLVERR)", $time, bresp);
+            $display("[%0t] ERR illegal-wrap-write bresp=%b (exp SLVERR)", $time, bresp);
         end else
-            $display("PASS: T6 wrap write returns SLVERR");
-        axi_read(23'h000A00, 2, 2'b10);       // 读 WRAP：axi_read 内已校验 rresp=SLVERR & rdata=0
+            $display("PASS: T6 illegal wrap write returns SLVERR");
+        axi_read(23'h000A00, 3, 2'b10);       // 非法长度 WRAP 读：期望 SLVERR & rdata=0
+        axi_write(23'h000A00, 2, 2'b00);      // FIXED 写：期望 SLVERR
+        if (bresp !== 2'b10) begin
+            errors = errors + 1;
+            $display("[%0t] ERR fixed-write bresp=%b (exp SLVERR)", $time, bresp);
+        end
+        axi_read(23'h000A00, 2, 2'b00);       // FIXED 读：期望 SLVERR & rdata=0
         if (errors == 0)
-            $display("PASS: T6 wrap read returns SLVERR");
+            $display("PASS: T6 illegal wrap & fixed return SLVERR");
 
-        // AUDIT (tb-audit): all-zero WSTRB burst robustness -- not covered by the original TB.
+        // AUDIT (tb-audit): all-zero WSTRB burst robustness (INCR + WRAP)
         beat_set(0, 32'h0, 4'b0000);
         beat_set(1, 32'h0, 4'b0000);
         axi_write(23'h000B00, 2, 2'b01);
-        $display("PASS: audit all-zero WSTRB burst completed (bresp=%b)", bresp);
+        beat_set(2, 32'h0, 4'b0000);
+        beat_set(3, 32'h0, 4'b0000);
+        axi_write(23'h000B04, 4, 2'b10);
+        if (bresp !== 2'b00) begin
+            errors = errors + 1;
+            $display("[%0t] ERR zero-strb WRAP bresp=%b (exp OKAY)", $time, bresp);
+        end
+        $display("PASS: audit all-zero WSTRB INCR+WRAP bursts completed (bresp=%b)", bresp);
         if (errors == 0) $display("\n==== L3-AXI4 ALL PASS ====\n");
         else $display("\n==== L3-AXI4 FAIL: %0d errors ====\n", errors);
         $finish;

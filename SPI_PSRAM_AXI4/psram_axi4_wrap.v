@@ -95,6 +95,7 @@ module psram_axi4_wrap #(
     localparam [1:0] RESP_OKAY   = 2'b00;
     localparam [1:0] RESP_SLVERR = 2'b10;
     localparam [1:0] BURST_INCR  = 2'b01;
+    localparam [1:0] BURST_WRAP  = 2'b10;
 
     initial begin
         if (DATA_WIDTH != 32) begin
@@ -103,7 +104,7 @@ module psram_axi4_wrap #(
         end
     end
 
-    // AXI4 地址对齐与结束地址计算（AW+1 位防回绕）
+    // AXI4 地址对齐、WRAP 边界与下一拍地址计算（AW+1 位防回绕）
     function [ADDR_WIDTH-1:0] f_align_addr(input [ADDR_WIDTH-1:0] a, input [2:0] sz);
         begin
             case (sz)
@@ -114,12 +115,80 @@ module psram_axi4_wrap #(
         end
     endfunction
 
-    function [ADDR_WIDTH-1:0] f_next_incr_addr(input [ADDR_WIDTH-1:0] a, input [2:0] sz);
+    function f_is_wrap_len(input [7:0] l);
+        begin
+            f_is_wrap_len = (l == 8'd1) || (l == 8'd3) || (l == 8'd7) || (l == 8'd15);
+        end
+    endfunction
+
+    function f_is_aligned(input [ADDR_WIDTH-1:0] a, input [2:0] sz);
         begin
             case (sz)
-                3'd0:    f_next_incr_addr = a + {{(ADDR_WIDTH-1){1'b0}}, 1'b1};
-                3'd1:    f_next_incr_addr = {a[ADDR_WIDTH-1:1], 1'b0} + {{(ADDR_WIDTH-2){1'b0}}, 2'd2};
-                default: f_next_incr_addr = {a[ADDR_WIDTH-1:2], 2'b00} + {{(ADDR_WIDTH-3){1'b0}}, 3'd4};
+                3'd0:    f_is_aligned = 1'b1;
+                3'd1:    f_is_aligned = (a[0] == 1'b0);
+                3'd2:    f_is_aligned = (a[1:0] == 2'b00);
+                default: f_is_aligned = 1'b0;
+            endcase
+        end
+    endfunction
+
+    function [ADDR_WIDTH:0] f_wrap_bytes(input [7:0] l, input [2:0] sz);
+        reg [ADDR_WIDTH:0] beats_ext;
+        begin
+            beats_ext = {{(ADDR_WIDTH-7){1'b0}}, l} + {{ADDR_WIDTH{1'b0}}, 1'b1};
+            case (sz)
+                3'd0:    f_wrap_bytes = beats_ext;
+                3'd1:    f_wrap_bytes = {beats_ext[ADDR_WIDTH-1:0], 1'b0};
+                default: f_wrap_bytes = {beats_ext[ADDR_WIDTH-2:0], 2'b00};
+            endcase
+        end
+    endfunction
+
+    function [ADDR_WIDTH-1:0] f_wrap_base(input [ADDR_WIDTH-1:0] a, input [7:0] l, input [2:0] sz);
+        reg [ADDR_WIDTH:0]   wb;
+        reg [ADDR_WIDTH-1:0] mask;
+        begin
+            wb          = f_wrap_bytes(l, sz);
+            mask        = ~(wb[ADDR_WIDTH-1:0] - {{(ADDR_WIDTH-1){1'b0}}, 1'b1});
+            f_wrap_base = a & mask;
+        end
+    endfunction
+
+    function [ADDR_WIDTH:0] f_wrap_end(input [ADDR_WIDTH-1:0] a, input [7:0] l, input [2:0] sz);
+        begin
+            f_wrap_end = {1'b0, f_wrap_base(a, l, sz)} + f_wrap_bytes(l, sz);
+        end
+    endfunction
+
+    function [ADDR_WIDTH-1:0] f_next_addr(
+        input [ADDR_WIDTH-1:0] a,
+        input [2:0]            sz,
+        input                  is_wrap,
+        input [ADDR_WIDTH-1:0] wbase,
+        input [ADDR_WIDTH:0]   wend
+    );
+        reg [ADDR_WIDTH:0] step_ext;
+        reg [ADDR_WIDTH:0] next_ext;
+        begin
+            case (sz)
+                3'd0:    step_ext = {{ADDR_WIDTH{1'b0}}, 1'b1};
+                3'd1:    step_ext = {{(ADDR_WIDTH-1){1'b0}}, 2'd2};
+                default: step_ext = {{(ADDR_WIDTH-2){1'b0}}, 3'd4};
+            endcase
+            next_ext = {1'b0, f_align_addr(a, sz)} + step_ext;
+            if (is_wrap && (next_ext == wend))
+                f_next_addr = wbase;
+            else
+                f_next_addr = next_ext[ADDR_WIDTH-1:0];
+        end
+    endfunction
+
+    function [3:0] f_lane_mask(input [1:0] lane, input [2:0] sz);
+        begin
+            case (sz)
+                3'd0:    f_lane_mask = 4'b0001 << lane;
+                3'd1:    f_lane_mask = lane[1] ? 4'b1100 : 4'b0011;
+                default: f_lane_mask = 4'b1111;
             endcase
         end
     endfunction
@@ -218,6 +287,9 @@ module psram_axi4_wrap #(
     reg [1:0]            awresp_q;
     reg [ADDR_WIDTH-1:0] awaddr_q;
     reg [2:0]            awsize_q;
+    reg                  aw_is_wrap_q;
+    reg [ADDR_WIDTH-1:0] aw_wrap_base_q;
+    reg [ADDR_WIDTH:0]   aw_wrap_end_q;
     reg [8:0]            awbeats_left;
 
     reg [ADDR_WIDTH-1:0] q_addr  [0:QDEPTH-1];
@@ -251,40 +323,49 @@ module psram_axi4_wrap #(
         end
     endfunction
 
-    wire [ADDR_WIDTH:0] aw_end_w    = f_burst_end_addr(awaddr, awlen, awsize);
-    wire                aw_ok_w     = (awburst == BURST_INCR) && (awsize <= 3'd2) && (aw_end_w <= USER_LIMIT_W);
-    wire [ADDR_WIDTH-1:0] w_word_base = {awaddr_q[ADDR_WIDTH-1:2], 2'b00};
-    wire                w_push_fin  = (wst == W_PUSH) && push_active && c_wr_ready && ((push_cnt * BPB) >= cur_len);
+    wire                  aw_is_wrap_w   = (awburst == BURST_WRAP);
+    wire [ADDR_WIDTH-1:0] aw_wrap_base_w = f_wrap_base(awaddr, awlen, awsize);
+    wire [ADDR_WIDTH:0]   aw_wrap_end_w  = f_wrap_end(awaddr, awlen, awsize);
+    wire [ADDR_WIDTH:0]   aw_end_w       = aw_is_wrap_w ? aw_wrap_end_w : f_burst_end_addr(awaddr, awlen, awsize);
+    wire                  aw_ok_w        = (awsize <= 3'd2) && (aw_end_w <= USER_LIMIT_W) &&
+                                           ((awburst == BURST_INCR) ||
+                                            (aw_is_wrap_w && f_is_wrap_len(awlen) && f_is_aligned(awaddr, awsize)));
+    wire [ADDR_WIDTH-1:0] w_word_base    = {awaddr_q[ADDR_WIDTH-1:2], 2'b00};
+    wire [3:0]            wstrb_eff      = wstrb & f_lane_mask(awaddr_q[1:0], awsize_q);
+    wire                  w_push_fin     = (wst == W_PUSH) && push_active && c_wr_ready && ((push_cnt * BPB) >= cur_len);
 
     assign awready = (wst == W_ACCEPT) && init_done;
-    assign wready  = (wst == W_BAD) || ((wst == W_DATA) && (qcnt < QDEPTH - 2));
+    assign wready  = (wst == W_BAD) || ((wst == W_DATA) && (qcnt <= QDEPTH - 4));
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            wst           <= W_ACCEPT;
-            bid           <= {ID_WIDTH{1'b0}};
-            bresp         <= RESP_OKAY;
-            bvalid        <= 1'b0;
-            awid_q        <= {ID_WIDTH{1'b0}};
-            awaddr_q      <= {ADDR_WIDTH{1'b0}};
-            awsize_q      <= 3'd2;
-            awbeats_left  <= 9'd0;
-            awresp_q      <= RESP_OKAY;
-            aw_iv_start_r <= {(ADDR_WIDTH+1){1'b0}};
-            aw_iv_end_r   <= {(ADDR_WIDTH+1){1'b0}};
-            qcnt          <= 4'd0; qh <= 4'd0; qw <= 4'd0;
-            run_len       <= {LEN_W{1'b0}};
-            run_addr      <= {ADDR_WIDTH{1'b0}};
-            final_push    <= 1'b0;
-            push_cnt      <= 8'd0;
-            push_active   <= 1'b0;
-            cur_len       <= {LEN_W{1'b0}};
-            wr_inflight   <= 2'd0;
-            wr_err_acc    <= 1'b0;
-            c_wr_valid    <= 1'b0;
-            c_wr_data     <= {DATA_WIDTH{1'b0}};
-            c_wr_addr     <= {ADDR_WIDTH{1'b0}};
-            c_wr_len      <= {LEN_W{1'b0}};
+            wst            <= W_ACCEPT;
+            bid            <= {ID_WIDTH{1'b0}};
+            bresp          <= RESP_OKAY;
+            bvalid         <= 1'b0;
+            awid_q         <= {ID_WIDTH{1'b0}};
+            awaddr_q       <= {ADDR_WIDTH{1'b0}};
+            awsize_q       <= 3'd2;
+            aw_is_wrap_q   <= 1'b0;
+            aw_wrap_base_q <= {ADDR_WIDTH{1'b0}};
+            aw_wrap_end_q  <= {(ADDR_WIDTH+1){1'b0}};
+            awbeats_left   <= 9'd0;
+            awresp_q       <= RESP_OKAY;
+            aw_iv_start_r  <= {(ADDR_WIDTH+1){1'b0}};
+            aw_iv_end_r    <= {(ADDR_WIDTH+1){1'b0}};
+            qcnt           <= 4'd0; qh <= 4'd0; qw <= 4'd0;
+            run_len        <= {LEN_W{1'b0}};
+            run_addr       <= {ADDR_WIDTH{1'b0}};
+            final_push     <= 1'b0;
+            push_cnt       <= 8'd0;
+            push_active    <= 1'b0;
+            cur_len        <= {LEN_W{1'b0}};
+            wr_inflight    <= 2'd0;
+            wr_err_acc     <= 1'b0;
+            c_wr_valid     <= 1'b0;
+            c_wr_data      <= {DATA_WIDTH{1'b0}};
+            c_wr_addr      <= {ADDR_WIDTH{1'b0}};
+            c_wr_len       <= {LEN_W{1'b0}};
         end else begin
             // 跟踪 core 在飞写段计数与 PHY 错误累计
             if (w_push_fin && !c_wr_done)
@@ -299,22 +380,27 @@ module psram_axi4_wrap #(
                 W_ACCEPT: begin
                     run_len <= {LEN_W{1'b0}};
                     if (awvalid && init_done) begin
-                        awid_q        <= awid;
-                        awaddr_q      <= awaddr;
-                        awsize_q      <= awsize;
-                        awbeats_left  <= {1'b0, awlen} + 9'd1;
-                        aw_iv_start_r <= {1'b0, {awaddr[ADDR_WIDTH-1:2], 2'b00}};
-                        aw_iv_end_r   <= f_ceil_word(aw_end_w);
-                        awresp_q      <= aw_ok_w ? RESP_OKAY : RESP_SLVERR;
-                        wr_err_acc    <= 1'b0;
-                        final_push    <= 1'b0;
-                        qcnt          <= 4'd0; qh <= 4'd0; qw <= 4'd0;
-                        wst           <= aw_ok_w ? W_DATA : W_BAD;
+                        awid_q         <= awid;
+                        awaddr_q       <= awaddr;
+                        awsize_q       <= awsize;
+                        aw_is_wrap_q   <= aw_is_wrap_w;
+                        aw_wrap_base_q <= aw_wrap_base_w;
+                        aw_wrap_end_q  <= aw_wrap_end_w;
+                        awbeats_left   <= {1'b0, awlen} + 9'd1;
+                        aw_iv_start_r  <= aw_is_wrap_w
+                                          ? {1'b0, {aw_wrap_base_w[ADDR_WIDTH-1:2], 2'b00}}
+                                          : {1'b0, {awaddr[ADDR_WIDTH-1:2], 2'b00}};
+                        aw_iv_end_r    <= f_ceil_word(aw_end_w);
+                        awresp_q       <= aw_ok_w ? RESP_OKAY : RESP_SLVERR;
+                        wr_err_acc     <= 1'b0;
+                        final_push     <= 1'b0;
+                        qcnt           <= 4'd0; qh <= 4'd0; qw <= 4'd0;
+                        wst            <= aw_ok_w ? W_DATA : W_BAD;
                     end
                 end
 
                 W_DATA: begin
-                    if (wvalid && (qcnt < QDEPTH - 2)) begin
+                    if (wvalid && (qcnt <= QDEPTH - 4)) begin
                         if ((awbeats_left > 9'd1) && wlast) begin
                             // WLAST 提前到达：协议违例，回 SLVERR 并停止继续收 W
                             awresp_q   <= RESP_SLVERR;
@@ -334,8 +420,16 @@ module psram_axi4_wrap #(
                             ra = run_addr;
                             qi = qw;
 
-                            // 仅字对齐 + 全宽 + 全 strb 走连续合并快路径
-                            if ((&wstrb) && (awsize_q == 3'd2) && (awaddr_q[1:0] == 2'b00)) begin
+                            // 仅字对齐 + 全宽 + 全 strb 走连续合并快路径；地址不连续（含 WRAP 回绕）先 flush
+                            if ((&wstrb_eff) && (awsize_q == 3'd2) && (awaddr_q[1:0] == 2'b00)) begin
+                                if ((rl != 0) && ({1'b0, w_word_base} != ({1'b0, ra} + {{(ADDR_WIDTH+1-LEN_W){1'b0}}, rl}))) begin
+                                    q_addr[qi[2:0]] <= ra;
+                                    q_len [qi[2:0]] <= rl;
+                                    for (k = 0; k < WPW; k = k + 1)
+                                        q_word[qi[2:0]][k] <= word_of(k);
+                                    qi = qi + 1'b1;
+                                    rl = 0;
+                                end
                                 if (rl == 0)
                                     ra = w_word_base;
                                 for (gi = 0; gi < BPB; gi = gi + 1)
@@ -363,11 +457,11 @@ module psram_axi4_wrap #(
                                 gs = 0;
                                 gw = {DATA_WIDTH{1'b0}};
                                 for (gi = 0; gi < BPB; gi = gi + 1) begin
-                                    if (wstrb[gi]) begin
-                                        if (gi == 0 || !wstrb[gi-1])
+                                    if (wstrb_eff[gi]) begin
+                                        if (gi == 0 || !wstrb_eff[gi-1])
                                             gs = gi;
                                         gw[8*(gi-gs) +: 8] = wdata[8*gi +: 8];
-                                        if (gi == BPB-1 || !wstrb[gi+1]) begin
+                                        if (gi == BPB-1 || !wstrb_eff[gi+1]) begin
                                             q_addr[qi[2:0]]    <= w_word_base + gs;
                                             q_len [qi[2:0]]    <= (gi - gs + 1);
                                             q_word[qi[2:0]][0] <= gw;
@@ -392,15 +486,15 @@ module psram_axi4_wrap #(
 
                             run_len      <= rl;
                             run_addr     <= ra;
-                            awaddr_q     <= f_next_incr_addr(awaddr_q, awsize_q);
+                            awaddr_q     <= f_next_addr(awaddr_q, awsize_q, aw_is_wrap_q, aw_wrap_base_q, aw_wrap_end_q);
                             awbeats_left <= awbeats_left - 9'd1;
                             qw           <= qi;
                             qcnt         <= qcnt + (qi - qw);
 
-                            if ((awbeats_left == 9'd1) || ((qcnt + (qi - qw)) >= QDEPTH - 2))
+                            if ((awbeats_left == 9'd1) || ((qcnt + (qi - qw)) > QDEPTH - 4))
                                 wst <= W_PUSH;
                         end
-                    end else if (qcnt >= QDEPTH - 2) begin
+                    end else if (qcnt > QDEPTH - 4) begin
                         wst <= W_PUSH;
                     end
                 end
@@ -471,6 +565,9 @@ module psram_axi4_wrap #(
     reg [ID_WIDTH-1:0]   arid_q;
     reg [ADDR_WIDTH-1:0] araddr_q;
     reg [2:0]            arsize_q;
+    reg                  ar_is_wrap_q;
+    reg [ADDR_WIDTH-1:0] ar_wrap_base_q;
+    reg [ADDR_WIDTH:0]   ar_wrap_end_q;
     reg                  r_fast_path;
     reg [8:0]            rbeats_left;    // 剩余 AXI R 拍
     reg [8:0]            rbeats_rem;     // 剩余未向 core 请求的拍数
@@ -484,10 +581,21 @@ module psram_axi4_wrap #(
     wire                 f_empty = (fw == fr);
     wire                 f_full  = (fw[2:0] == fr[2:0]) && (fw[3] != fr[3]);
 
-    wire [ADDR_WIDTH:0] ar_end_w = f_burst_end_addr(araddr, arlen, arsize);
-    wire                ar_ok_w  = (arburst == BURST_INCR) && (arsize <= 3'd2) && (ar_end_w <= USER_LIMIT_W);
+    wire                  ar_is_wrap_w   = (arburst == BURST_WRAP);
+    wire [ADDR_WIDTH-1:0] ar_wrap_base_w = f_wrap_base(araddr, arlen, arsize);
+    wire [ADDR_WIDTH:0]   ar_wrap_end_w  = f_wrap_end(araddr, arlen, arsize);
+    wire [ADDR_WIDTH:0]   ar_end_w       = ar_is_wrap_w ? ar_wrap_end_w : f_burst_end_addr(araddr, arlen, arsize);
+    wire                  ar_ok_w        = (arsize <= 3'd2) && (ar_end_w <= USER_LIMIT_W) &&
+                                           ((arburst == BURST_INCR) ||
+                                            (ar_is_wrap_w && f_is_wrap_len(arlen) && f_is_aligned(araddr, arsize)));
 
-    wire [8:0] fast_chunk_beats = (rbeats_rem > WPW[8:0]) ? WPW[8:0] : rbeats_rem;
+    wire [ADDR_WIDTH:0]   r_bytes_to_wrap  = ar_wrap_end_q - {1'b0, araddr_q};
+    wire [8:0]            r_beats_to_wrap  = (r_bytes_to_wrap[ADDR_WIDTH:2] > {{(ADDR_WIDTH-10){1'b0}}, 9'd256})
+                                             ? 9'd256 : r_bytes_to_wrap[10:2];
+    wire [8:0]            fast_chunk_lim1  = (rbeats_rem > WPW[8:0]) ? WPW[8:0] : rbeats_rem;
+    wire [8:0]            fast_chunk_beats = (ar_is_wrap_q && (fast_chunk_lim1 > r_beats_to_wrap))
+                                             ? r_beats_to_wrap : fast_chunk_lim1;
+    wire [ADDR_WIDTH:0]   r_next_fast_ext  = {1'b0, araddr_q} + {{(ADDR_WIDTH-10){1'b0}}, rchunk_beats, 2'b00};
 
     assign c_rd_ready = !f_full;
     assign arready    = (rd_st == R_ACCEPT) && init_done && (rbeats_left == 9'd0) && f_empty;
@@ -499,23 +607,26 @@ module psram_axi4_wrap #(
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            rd_st         <= R_ACCEPT;
-            rid           <= {ID_WIDTH{1'b0}};
-            arid_q        <= {ID_WIDTH{1'b0}};
-            araddr_q      <= {ADDR_WIDTH{1'b0}};
-            arsize_q      <= 3'd2;
-            r_fast_path   <= 1'b1;
-            ar_iv_start_r <= {(ADDR_WIDTH+1){1'b0}};
-            ar_iv_end_r   <= {(ADDR_WIDTH+1){1'b0}};
-            rbeats_left   <= 9'd0;
-            rbeats_rem    <= 9'd0;
-            rchunk_beats  <= 9'd0;
-            rcoll_cnt     <= 9'd0;
-            fw            <= 4'd0;
-            fr            <= 4'd0;
-            c_rd_req      <= 1'b0;
-            c_rd_addr_r   <= {ADDR_WIDTH{1'b0}};
-            c_rd_len_r    <= {LEN_W{1'b0}};
+            rd_st          <= R_ACCEPT;
+            rid            <= {ID_WIDTH{1'b0}};
+            arid_q         <= {ID_WIDTH{1'b0}};
+            araddr_q       <= {ADDR_WIDTH{1'b0}};
+            arsize_q       <= 3'd2;
+            ar_is_wrap_q   <= 1'b0;
+            ar_wrap_base_q <= {ADDR_WIDTH{1'b0}};
+            ar_wrap_end_q  <= {(ADDR_WIDTH+1){1'b0}};
+            r_fast_path    <= 1'b1;
+            ar_iv_start_r  <= {(ADDR_WIDTH+1){1'b0}};
+            ar_iv_end_r    <= {(ADDR_WIDTH+1){1'b0}};
+            rbeats_left    <= 9'd0;
+            rbeats_rem     <= 9'd0;
+            rchunk_beats   <= 9'd0;
+            rcoll_cnt      <= 9'd0;
+            fw             <= 4'd0;
+            fr             <= 4'd0;
+            c_rd_req       <= 1'b0;
+            c_rd_addr_r    <= {ADDR_WIDTH{1'b0}};
+            c_rd_len_r     <= {LEN_W{1'b0}};
         end else begin
             // FIFO 写侧（core 流出）
             if (c_rd_valid_ && !f_full) begin
@@ -533,16 +644,21 @@ module psram_axi4_wrap #(
                 R_ACCEPT: begin
                     c_rd_req <= 1'b0;
                     if (arvalid && arready) begin
-                        rid           <= arid;
-                        arid_q        <= arid;
-                        araddr_q      <= araddr;
-                        arsize_q      <= arsize;
-                        r_fast_path   <= (arsize == 3'd2) && (araddr[1:0] == 2'b00);
-                        ar_iv_start_r <= {1'b0, {araddr[ADDR_WIDTH-1:2], 2'b00}};
-                        ar_iv_end_r   <= f_ceil_word(ar_end_w);
-                        rbeats_left   <= {1'b0, arlen} + 9'd1;
-                        rbeats_rem    <= {1'b0, arlen} + 9'd1;
-                        rd_st         <= ar_ok_w ? R_CHECK : R_BAD;
+                        rid            <= arid;
+                        arid_q         <= arid;
+                        araddr_q       <= araddr;
+                        arsize_q       <= arsize;
+                        ar_is_wrap_q   <= ar_is_wrap_w;
+                        ar_wrap_base_q <= ar_wrap_base_w;
+                        ar_wrap_end_q  <= ar_wrap_end_w;
+                        r_fast_path    <= (arsize == 3'd2) && (araddr[1:0] == 2'b00);
+                        ar_iv_start_r  <= ar_is_wrap_w
+                                          ? {1'b0, {ar_wrap_base_w[ADDR_WIDTH-1:2], 2'b00}}
+                                          : {1'b0, {araddr[ADDR_WIDTH-1:2], 2'b00}};
+                        ar_iv_end_r    <= f_ceil_word(ar_end_w);
+                        rbeats_left    <= {1'b0, arlen} + 9'd1;
+                        rbeats_rem     <= {1'b0, arlen} + 9'd1;
+                        rd_st          <= ar_ok_w ? R_CHECK : R_BAD;
                     end
                 end
 
@@ -581,9 +697,10 @@ module psram_axi4_wrap #(
                         rcoll_cnt <= rcoll_cnt + 9'd1;
                         if (rcoll_cnt == (rchunk_beats - 9'd1)) begin
                             if (r_fast_path)
-                                araddr_q <= araddr_q + {{(ADDR_WIDTH-11){1'b0}}, rchunk_beats, 2'b00};
+                                araddr_q <= (ar_is_wrap_q && (r_next_fast_ext == ar_wrap_end_q))
+                                            ? ar_wrap_base_q : r_next_fast_ext[ADDR_WIDTH-1:0];
                             else
-                                araddr_q <= f_next_incr_addr(araddr_q, arsize_q);
+                                araddr_q <= f_next_addr(araddr_q, arsize_q, ar_is_wrap_q, ar_wrap_base_q, ar_wrap_end_q);
                             rbeats_rem <= rbeats_rem - rchunk_beats;
                             rd_st      <= (rbeats_rem == rchunk_beats) ? R_ACCEPT : R_REQ;
                         end
