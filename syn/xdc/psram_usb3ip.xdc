@@ -36,13 +36,13 @@ create_clock -period 4.000 -name gt_rxoutclk \
         -of_objects [get_cells -hierarchical \
             -filter {NAME =~ *gt0_usb3_gtp_i*gtpe2_i*}]]
 
-#---- PSRAM 引脚（Bank 34, VCCO=3.3V）
-set_property -dict {PACKAGE_PIN U7  IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {psram_csn}]
-set_property -dict {PACKAGE_PIN R3  IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {psram_io[0]}]
-set_property -dict {PACKAGE_PIN V6  IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {psram_io[1]}]
-set_property -dict {PACKAGE_PIN U6  IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {psram_io[2]}]
-set_property -dict {PACKAGE_PIN T4  IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {psram_io[3]}]
-set_property -dict {PACKAGE_PIN T3  IOSTANDARD LVCMOS33 SLEW FAST} [get_ports {psram_sclk}]
+#---- PSRAM 引脚（Bank 34, VCCO=3.3V；Phase 2：全引脚 IOB 寄存 + ODDR sclk + DRIVE 8）
+set_property -dict {PACKAGE_PIN U7  IOSTANDARD LVCMOS33 SLEW FAST DRIVE 8 IOB TRUE} [get_ports {psram_csn}]
+set_property -dict {PACKAGE_PIN R3  IOSTANDARD LVCMOS33 SLEW FAST DRIVE 8 IOB TRUE} [get_ports {psram_io[0]}]
+set_property -dict {PACKAGE_PIN V6  IOSTANDARD LVCMOS33 SLEW FAST DRIVE 8 IOB TRUE} [get_ports {psram_io[1]}]
+set_property -dict {PACKAGE_PIN U6  IOSTANDARD LVCMOS33 SLEW FAST DRIVE 8 IOB TRUE} [get_ports {psram_io[2]}]
+set_property -dict {PACKAGE_PIN T4  IOSTANDARD LVCMOS33 SLEW FAST DRIVE 8 IOB TRUE} [get_ports {psram_io[3]}]
+set_property -dict {PACKAGE_PIN T3  IOSTANDARD LVCMOS33 SLEW FAST DRIVE 8}          [get_ports {psram_sclk}]
 set_property PULLUP TRUE [get_ports {psram_io[*]}]
 set_property PULLUP TRUE [get_ports {psram_csn}]
 

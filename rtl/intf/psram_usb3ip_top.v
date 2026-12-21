@@ -16,7 +16,7 @@
 
 module psram_usb3ip_top #(
     parameter integer INIT_US    = 150,
-    parameter integer FORCE_SLOW = 1
+    parameter integer FORCE_SLOW = 0
 )(
     input  wire        sys_clk,       // 50MHz（E15）——仅 PHY 复位域与 POR
     input  wire        gtx_refclk_p,  // 125MHz（B6）

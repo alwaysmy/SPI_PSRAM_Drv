@@ -64,6 +64,7 @@ module qspi_engine_ef #(
                       BUSY = 1'b1;
 
     reg         state, nstate;
+    wire        core_done;
     reg  [8:0]  counter;                            // [P6] 9 位：SPI 大 size 不回绕
     reg  [7:0]  data [0:DATA_BYTES-1];
     localparam integer HOLD_CYCLES = (20 * CLK_FREQ_MHZ + 999) / 1000;
@@ -73,7 +74,7 @@ module qspi_engine_ef #(
     always @*
         case (state)
             IDLE: if(start) nstate = BUSY; else nstate = IDLE;
-            BUSY: if(done) nstate = IDLE; else nstate = BUSY;
+            BUSY: if(core_done) nstate = IDLE; else nstate = BUSY;
         endcase
 
     always @ (posedge clk or negedge rst_n)
@@ -100,7 +101,7 @@ module qspi_engine_ef #(
             if (!sck_lead) begin
                 sck_lead <= 1'b1;            // 首拍留出 tCSP 窗口
                 sck      <= 1'b0;
-            end else if (div_hit && !done)
+            end else if (div_hit && !core_done)
                 sck <= ~ sck;                // done 后停钟，消除帧尾多 1 个 SCK
         end else begin
             sck      <= 1'b0;
@@ -130,12 +131,24 @@ module qspi_engine_ef #(
     // [P7'] 纯命令长度：SPI 格式 8 拍；QPI 格式（cmd_all4=1）仅 2 拍（4 线 1 字节）
     wire [8:0]  final_count = short_cmd ? (cmd_all4 ? 9'd2 : 9'd8) : data_start + data_count;
 
-    assign done = (counter == final_count);
+    assign core_done = (state == BUSY) && (counter == final_count);
+
+    // Phase 2: 对齐 qspi_io 2 拍 IOB 环回延迟（1T 出 + 1T 入），done 延后 2 拍保证尾 nibble 已入 data[]
+    reg done_d1, done_d2;
+    always @ (posedge clk or negedge rst_n)
+        if (!rst_n) begin
+            done_d1 <= 1'b0;
+            done_d2 <= 1'b0;
+        end else begin
+            done_d1 <= core_done;
+            done_d2 <= done_d1;
+        end
+    assign done = done_d2;
 
     always @ (posedge clk or negedge rst_n)
         if(!rst_n)
             counter <= 9'b0;
-        else if(sck & div_hit & ~done)
+        else if(sck & div_hit & ~core_done)
             counter <= counter + 1'b1;
         else if(state == IDLE)
             counter <= 9'b0;
@@ -172,18 +185,40 @@ module qspi_engine_ef #(
                         qspi    ?   dout_qspi   :
                         dout_spi;
 
-    //------------------------------------------------------------------ Data In [P3][P6]
-    // 按 byte lane 捕获；byte_index 截位限定在数组范围内（P3 上界由 <final_count 保证）
+    //------------------------------------------------------------------ Data In [P3][P6][Phase2]
+    // 按 byte lane 捕获，管线延后 2 拍对齐 qspi_io（1T OUT IOB + 1T IN IOB）
     wire [8:0] dc = counter - data_start;
     wire [$clog2(DATA_BYTES)-1:0] byte_index = (qpi | qspi) ? dc[8:1] : dc[8:3];
+    wire cap_en = (state == BUSY) && (counter >= data_start) && (counter < final_count) && sck && div_hit;
+
+    reg cap_en_d1, cap_en_d2;
+    reg [$clog2(DATA_BYTES)-1:0] cap_idx_d1, cap_idx_d2;
+    reg cap_quad_d1, cap_quad_d2;
+
+    always @ (posedge clk or negedge rst_n)
+        if (!rst_n) begin
+            cap_en_d1   <= 1'b0;
+            cap_en_d2   <= 1'b0;
+            cap_idx_d1  <= {$clog2(DATA_BYTES){1'b0}};
+            cap_idx_d2  <= {$clog2(DATA_BYTES){1'b0}};
+            cap_quad_d1 <= 1'b0;
+            cap_quad_d2 <= 1'b0;
+        end else begin
+            cap_en_d1   <= cap_en;
+            cap_en_d2   <= cap_en_d1;
+            cap_idx_d1  <= byte_index;
+            cap_idx_d2  <= cap_idx_d1;
+            cap_quad_d1 <= (qpi | qspi);
+            cap_quad_d2 <= cap_quad_d1;
+        end
 
     always @ (posedge clk)
-        if(counter >= data_start && counter < final_count)
-            if(sck & div_hit)
-                if(qpi | qspi)      // 四线：每采样 1 nibble
-                    data[byte_index] <= {data[byte_index][3:0], din};
-                else                // SPI 单线：每采样 1 位（io1=SO）
-                    data[byte_index] <= {data[byte_index][6:0], din[1]};
+        if (cap_en_d2) begin
+            if (cap_quad_d2)        // 四线：每采样 1 nibble
+                data[cap_idx_d2] <= {data[cap_idx_d2][3:0], din};
+            else                    // SPI 单线：每采样 1 位（io1=SO）
+                data[cap_idx_d2] <= {data[cap_idx_d2][6:0], din[1]};
+        end
 
     // 常量索引逐字节拼接（always @* 对数组变长索引不敏感，data_o_r 会停留在初值）
     genvar gi;

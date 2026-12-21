@@ -87,12 +87,12 @@ module psram_phy_ef #(
     );
 
     qspi_io u_io (
+        .clk(clk), .rst_n(rst_n),
         .sck_i(e_sck), .csn_i(e_ce_n),
         .dout_i(e_dout), .douten_i(e_douten), .din_o(e_din),
+        .sclk_o(sclk), .csn_o(csn),
         .io(io)
     );
-    assign csn  = e_ce_n;
-    assign sclk = e_sck;
 
     //------------------------------------------------------------------ 辅助（先声明后使用）
     reg  [8*DATA_BYTES-1:0] wacc;       // 写块字节累积（lane = 字节序）
@@ -136,7 +136,7 @@ module psram_phy_ef #(
     localparam integer TCEM_CYCLES = TCEM_US * CLK_FREQ_MHZ;
     reg  [15:0] tcem_cnt;
     reg        cs_low_d;
-    wire       cs_low = ~e_ce_n;
+    wire       cs_low = ~csn;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             tcem_cnt <= 16'd0;
@@ -304,7 +304,7 @@ module psram_phy_ef #(
 
                 //------------------------------------------------ tCPH 守卫 -> 报 done
                 S_GUARD: begin
-                    if (!e_ce_n) begin
+                    if (!csn) begin
                         gcnt <= 0;
                     end else if (gcnt == GUARD_CYCLES-1) begin
                         gcnt <= 2'd0;
@@ -317,7 +317,7 @@ module psram_phy_ef #(
                 //------------------------------------------------ 分块间 tCPH 守卫 -> 续块（不报 done）
                 S_CGUARD: begin
                     e_start <= 1'b0;
-                    if (!e_ce_n) begin
+                    if (!csn) begin
                         gcnt <= 0;                     // 引擎 tCHD 保持期 CE# 还低，等实际拉高
                     end else if (gcnt == GUARD_CYCLES-1) begin
                         gcnt <= 2'd0;
