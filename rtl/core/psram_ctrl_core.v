@@ -177,7 +177,11 @@ module psram_ctrl_core #(
 
     //------------------------------------------------------------------ 用户写通道装填
     // 第一拍携带 {wr_addr, wr_len}；装满 ceil(wlen/BPB) 拍后 wbuf_full，主状态机取走
-    assign wr_ready = init_done && !wbuf_full;
+    // [P1-fix] 末拍 wfill_done 置位当拍即拉低 wr_ready，消除 wbuf_full 晚一拍生效导致的 1 拍误接收窗口
+    assign wr_ready = init_done && !wbuf_full && !wfill_done;
+    wire [LEN_W-1:0] cur_wlen = (wfill_beat == 0)
+                                ? ((wr_len == 0) ? {{(LEN_W-1){1'b0}},1'b1} : wr_len)
+                                : wreq_len;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -187,15 +191,15 @@ module psram_ctrl_core #(
             wfill_done <= 1'b0;
         end else begin
             wfill_done <= 1'b0;
-            if (init_done && wr_valid && !wbuf_full) begin
+            if (init_done && wr_valid && !wbuf_full && !wfill_done) begin
                 if (wfill_beat == 0) begin
                     wreq_addr <= wr_addr;
                     wreq_len  <= (wr_len == 0) ? {{(LEN_W-1){1'b0}},1'b1} : wr_len;  // len>=1 防呆
                 end
                 for (gi = 0; gi < BPB; gi = gi + 1)
                     wbuf[wfill_beat*BPB + gi] <= wr_data[8*gi +: 8];
-                // 填充字节数达到 wlen（末拍允许多给的字节按 wlen 截断）；乘法避免位宽溢出
-                if ((wfill_beat*BPB + BPB) >= ((wr_len == 0) ? 1 : wr_len)) begin
+                // 填充字节数达到首拍锁存的 cur_wlen（末拍允许多给的字节按 wlen 截断）
+                if ((wfill_beat*BPB + BPB) >= cur_wlen) begin
                     wfill_beat <= {BW{1'b0}};
                     wfill_done <= 1'b1;
                 end else

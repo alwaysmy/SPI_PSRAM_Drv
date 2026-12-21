@@ -9,7 +9,9 @@
 //   T3: 第二轮新数据写（512B）-> 关写 -> 开读，验证写指针归零覆盖写无丢字
 //   T4: 8-bit 调试寄存器通道（EP3 OUT -> registered d8_rdata -> EP2 IN）验证 1 拍 Standard 时序
 //=============================================================================================
-module tb_psram_usb3ip_bridge;
+module tb_psram_usb3ip_bridge #(
+    parameter integer EP1_IN_IDLE_LIMIT = 1024
+);
 
     localparam integer AW = 23;
     localparam integer DW = 32;
@@ -57,7 +59,7 @@ module tb_psram_usb3ip_bridge;
     reg         ep1in_ready = 1'b1;
     wire        ep1in_idle_flush;
 
-    usb3_app_ep_in #(.BYTE_MODE(0), .MAX_BYTES(1024), .IDLE_LIMIT(16)) u_ep1in (
+    usb3_app_ep_in #(.BYTE_MODE(0), .MAX_BYTES(1024), .IDLE_LIMIT(EP1_IN_IDLE_LIMIT)) u_ep1in (
         .clk(clk), .rst_n(rst_n), .enable(stream_active[0]),
         .rd_en(u_r_rden), .rd_data(r_data), .rd_empty(r_empty),
         .wr(ep1in_wr), .wr_mask(ep1in_mask), .wr_addr(ep1in_addr), .wr_data(ep1in_data),

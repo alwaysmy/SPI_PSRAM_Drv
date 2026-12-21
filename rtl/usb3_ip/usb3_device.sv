@@ -26,7 +26,8 @@ module usb3_device #(
     parameter DEBUG_ENABLE = 0,
     // USER2 IN event recorder. 7-series has four BSCANE2 sites; ILA builds that
     // add dbg_hub disable this (and the other observers) so the hub owns a site.
-    parameter IN_EVENTS_ENABLE = 1
+    parameter IN_EVENTS_ENABLE = 1,
+    parameter integer EP1_IN_IDLE_LIMIT = 16
 ) (
     // Board / PHY
     input  wire        refclk_p,
@@ -270,7 +271,8 @@ module usb3_device #(
 
     end endgenerate
 
-    usb3_pipe_device #(.USB3_VBUS_SENSE(USB3_VBUS_SENSE)) u_dev (
+    usb3_pipe_device #(.USB3_VBUS_SENSE(USB3_VBUS_SENSE),
+                       .EP1_IN_IDLE_LIMIT(EP1_IN_IDLE_LIMIT)) u_dev (
         .pipe_clk(pipe_clk),
         .reset_n(dev_reset_n),
         .local_power_good(local_power_good),

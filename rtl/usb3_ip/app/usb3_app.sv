@@ -25,6 +25,7 @@
 module usb3_app #(
     parameter USB3_VBUS_SENSE = 0,
     parameter integer IDLE_LIMIT = 16,
+    parameter integer EP1_IN_IDLE_LIMIT = IDLE_LIMIT,
     parameter [15:0] USB_VID       = 16'h33AA,
     parameter [15:0] USB_PID       = 16'h0000,
     parameter [15:0] USB_BCDDEVICE = 16'h0000
@@ -517,7 +518,7 @@ module usb3_app #(
     wire ep1in_flush, ep2in_flush, ep1out_resid;
     wire [31:0] ep3_wdata;
 
-    usb3_app_ep_in #(.BYTE_MODE(0), .MAX_BYTES(1024), .IDLE_LIMIT(IDLE_LIMIT)) ep1in_adapter (
+    usb3_app_ep_in #(.BYTE_MODE(0), .MAX_BYTES(1024), .IDLE_LIMIT(EP1_IN_IDLE_LIMIT)) ep1in_adapter (
         .clk(clk), .rst_n(rst_n), .enable(user_stream_active[0]),
         .rd_en(user_r_read_32_rden), .rd_data(user_r_read_32_data), .rd_empty(user_r_read_32_empty),
         .wr(ep1in_wr), .wr_mask(ep1in_mask), .wr_addr(ep1in_addr), .wr_data(ep1in_data),

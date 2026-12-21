@@ -34,6 +34,7 @@ module usb3_pipe_device #(
     ,parameter [16*8-1:0]  IN_EP_PP_NUM_P    = {104'd0, 8'd16, 8'd16, 8'd1}
     ,parameter [16*8-1:0]  OUT_EP_PP_NUM_P   = {96'd0, 8'd8, 8'd0, 8'd16, 8'd1}
     ,parameter AUTO_LGO_U3_EN = 0
+    ,parameter integer EP1_IN_IDLE_LIMIT = 16
 ) (
     input  wire        pipe_clk,
     input  wire        reset_n,
@@ -350,7 +351,8 @@ module usb3_pipe_device #(
     // ------------------------------------------------------------------
     // Production user layer
     // ------------------------------------------------------------------
-    usb3_app #(.USB3_VBUS_SENSE(USB3_VBUS_SENSE), .USB_VID(USB_VID),
+    usb3_app #(.USB3_VBUS_SENSE(USB3_VBUS_SENSE), .EP1_IN_IDLE_LIMIT(EP1_IN_IDLE_LIMIT),
+                      .USB_VID(USB_VID),
                       .USB_PID(USB_PID), .USB_BCDDEVICE(USB_BCDDEVICE)) u_user (
         .clk                        (pipe_clk),
         .rst_n                      (reset_n),

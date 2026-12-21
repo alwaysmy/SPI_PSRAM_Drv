@@ -34,6 +34,7 @@ module usb3_app_ep_in #(
     localparam [2:0] ST_CWAIT= 3'd5;   // commit consumed: wait for owner ready
 
     localparam integer CNT_W = $clog2(MAX_BYTES + 1);
+    localparam integer IDLE_W = (IDLE_LIMIT > 31) ? $clog2(IDLE_LIMIT + 1) : 5;
     localparam [CNT_W-1:0] UNIT_BYTES = (BYTE_MODE == 0) ? 4 : 1;
 
     reg [2:0]  state;
@@ -42,7 +43,7 @@ module usb3_app_ep_in #(
     reg [CNT_W-1:0] byte_cnt;
     reg [1:0]  pack_n;
     reg [31:0] pack_word;
-    reg [4:0]  idle_cnt;
+    reg [IDLE_W-1:0] idle_cnt;
     reg [13:0] wr_idx;        // next address to allocate (NOT the presented addr)
 
     // Pipelined read: rd_en is asserted in the same cycle the FIFO samples it, and
@@ -64,7 +65,7 @@ module usb3_app_ep_in #(
             byte_cnt  <= {CNT_W{1'b0}};
             pack_n    <= 2'd0;
             pack_word <= 32'd0;
-            idle_cnt  <= 5'd0;
+            idle_cnt  <= {IDLE_W{1'b0}};
             wr        <= 1'b0;
             wr_mask   <= 4'b0000;
             wr_addr   <= 14'd0;
@@ -87,7 +88,7 @@ module usb3_app_ep_in #(
                 pack_word<= 32'd0;
                 wr_addr  <= 14'd0;
                 wr_idx   <= 14'd0;
-                idle_cnt <= 5'd0;
+                idle_cnt <= {IDLE_W{1'b0}};
                 drain    <= 1'b0;
                 if (enable && mem_ready)
                     state <= ST_FILL;
@@ -100,7 +101,7 @@ module usb3_app_ep_in #(
                     drain <= 1'b1;
 
                 if (rd_cap) begin
-                    idle_cnt <= 5'd0;
+                    idle_cnt <= {IDLE_W{1'b0}};
                     if (BYTE_MODE == 0) begin
                         wr       <= 1'b1;
                         wr_data  <= rd_data;
@@ -131,9 +132,9 @@ module usb3_app_ep_in #(
                     end
                 end
                 else if (!drain && !rd_empty)
-                    idle_cnt <= 5'd0;
+                    idle_cnt <= {IDLE_W{1'b0}};
                 else if (!drain && idle_cnt != IDLE_LIMIT)
-                    idle_cnt <= idle_cnt + 5'd1;
+                    idle_cnt <= idle_cnt + {{(IDLE_W-1){1'b0}}, 1'b1};
 
                 if (drain && !rd_cap)
                     state <= ST_CMT;

@@ -69,7 +69,8 @@ module psram_usb3ip_top #(
         .USB3_VBUS_SENSE     (0),
         .STABLE_CLOCK_PERIOD (20),
         .DEBUG_ENABLE        (0),
-        .IN_EVENTS_ENABLE    (0)
+        .IN_EVENTS_ENABLE    (0),
+        .EP1_IN_IDLE_LIMIT   (1024)
     ) u_usb3 (
         .refclk_p(gtx_refclk_p), .refclk_n(gtx_refclk_n),
         .sys_clk(sys_clk_bufg),
@@ -185,7 +186,7 @@ module psram_usb3ip_top #(
     );
 
     psram_phy_ef #(
-        .DATA_BYTES(32), .CLK_FREQ_MHZ(125), .TCEM_US(8),
+        .DATA_BYTES(32), .CLK_FREQ_MHZ(125), .TCEM_US(3),
         .FORCE_SLOW(FORCE_SLOW)
     ) u_phy (
         .clk(usb_clk), .rst_n(usb_rst_n),

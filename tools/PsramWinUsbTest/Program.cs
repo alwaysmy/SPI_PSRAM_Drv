@@ -327,18 +327,21 @@ class Program
                 pins[i] = GCHandle.Alloc(bufs[i], GCHandleType.Pinned);
             }
 
-            // Prime pipeline with pipeDepth async reads
+            // Prime pipeline with up to pipeDepth async reads (never over-submit past totalBytes)
             int head = 0, tail = 0, active = 0;
-            for (int i = 0; i < pipeDepth; i++)
+            long submittedBytes = 0;
+            for (int i = 0; i < pipeDepth && submittedBytes < totalBytes; i++)
             {
                 int slot = tail % pipeDepth;
                 IntPtr ovPtr = IntPtr.Add(ovMem, slot * ovSize);
+                uint reqLen = (uint)Math.Min((long)chunkBytes, totalBytes - submittedBytes);
                 ResetEvent(evts[slot]);
                 Marshal.StructureToPtr(new OVERLAPPED { hEvent = evts[slot] }, ovPtr, false);
-                bool ok = WinUsb_ReadPipe(g_iface, EP_IN32, pins[slot].AddrOfPinnedObject(), (uint)chunkBytes, out _, ovPtr);
+                bool ok = WinUsb_ReadPipe(g_iface, EP_IN32, pins[slot].AddrOfPinnedObject(), reqLen, out _, ovPtr);
                 if (!ok && Marshal.GetLastWin32Error() != 997)
                     throw new Exception($"WinUsb_ReadPipe prime failed: win32={Marshal.GetLastWin32Error()}");
                 inFlight[slot] = true;
+                submittedBytes += reqLen;
                 tail++;
                 active++;
             }
@@ -366,30 +369,38 @@ class Program
                     gotBytes += copyLen;
                 }
 
-                // Re-submit immediately while more bytes are needed
-                if (gotBytes < totalBytes)
+                // Re-submit while more bytes are needed (accounting for short packets if any)
+                long remaining = totalBytes - gotBytes;
+                long inFlightCap = (long)active * chunkBytes;
+                if (gotBytes < totalBytes && (submittedBytes < totalBytes || inFlightCap < remaining))
                 {
                     int slot = tail % pipeDepth;
                     IntPtr ovPtr = IntPtr.Add(ovMem, slot * ovSize);
+                    uint reqLen = (uint)Math.Min((long)chunkBytes, Math.Max(1L, totalBytes - submittedBytes));
+                    if (submittedBytes >= totalBytes) reqLen = (uint)chunkBytes;
                     ResetEvent(evts[slot]);
                     Marshal.StructureToPtr(new OVERLAPPED { hEvent = evts[slot] }, ovPtr, false);
-                    bool ok = WinUsb_ReadPipe(g_iface, EP_IN32, pins[slot].AddrOfPinnedObject(), (uint)chunkBytes, out _, ovPtr);
+                    bool ok = WinUsb_ReadPipe(g_iface, EP_IN32, pins[slot].AddrOfPinnedObject(), reqLen, out _, ovPtr);
                     if (!ok && Marshal.GetLastWin32Error() != 997)
                         throw new Exception($"WinUsb_ReadPipe resubmit failed: win32={Marshal.GetLastWin32Error()}");
                     inFlight[slot] = true;
+                    submittedBytes += reqLen;
                     tail++;
                     active++;
                 }
             }
 
-            // Cancel remaining in-flight read URBs before returning
-            WinUsb_AbortPipe(g_iface, EP_IN32);
-            for (int i = 0; i < pipeDepth; i++)
+            // Cancel remaining in-flight read URBs only if any are still active
+            if (active > 0)
             {
-                if (inFlight[i])
+                WinUsb_AbortPipe(g_iface, EP_IN32);
+                for (int i = 0; i < pipeDepth; i++)
                 {
-                    WaitForSingleObject(evts[i], 2000);
-                    inFlight[i] = false;
+                    if (inFlight[i])
+                    {
+                        WaitForSingleObject(evts[i], 2000);
+                        inFlight[i] = false;
+                    }
                 }
             }
             return result;
@@ -440,14 +451,16 @@ class Program
     static int DrainInPipe()
     {
         // Drain any residual packets already committed in USB3 EP1 IN buffer after MASK_READ=0
+        // Read 1024 B (1 USB3 SuperSpeed MPS) per call so full 1024 B packets complete immediately
+        // instead of stalling a 16 KB RAW_IO URB into a mid-transfer timeout!
         SetPolicyU32(EP_IN32, PIPE_TRANSFER_TIMEOUT, 30, "DRAIN_TIMEOUT");
-        IntPtr buf = Marshal.AllocHGlobal(16384);
+        IntPtr buf = Marshal.AllocHGlobal(1024);
         int drained = 0;
         try
         {
             while (true)
             {
-                if (!WinUsb_ReadPipe(g_iface, EP_IN32, buf, 16384, out uint got, IntPtr.Zero))
+                if (!WinUsb_ReadPipe(g_iface, EP_IN32, buf, 1024, out uint got, IntPtr.Zero))
                 {
                     WinUsb_AbortPipe(g_iface, EP_IN32);
                     WinUsb_ResetPipe(g_iface, EP_IN32);
@@ -583,8 +596,6 @@ class Program
                     // 1. Reset session -> Write
                     SetStreamMask(MASK_DBG_ONLY);
                     Thread.Sleep(5);
-                    WinUsb_ResetPipe(g_iface, EP_OUT32);
-                    WinUsb_ResetPipe(g_iface, EP_IN32);
                     uint startWren = ReadDbgU32(0x40);
                     SetStreamMask(MASK_WRITE);
 

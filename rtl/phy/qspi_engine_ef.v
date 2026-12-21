@@ -207,8 +207,10 @@ module qspi_engine_ef #(
                             (rd_wr)                                     ?   4'b0000 :
                             4'b1111;
 
-    assign  douten      =   qpi     ?   douten_qpi    :
-                            qspi    ?   douten_qspi   :
+    // [P1-fix] 仅 BUSY 期间驱动输出；IDLE（含读尾 tCHD 保持与 tHZ 释放窗口）保持高阻，消除读尾总线争用
+    assign  douten      =   (state != BUSY) ?   4'b0000     :
+                            qpi             ?   douten_qpi  :
+                            qspi            ?   douten_qspi :
                             douten_spi;
 
 endmodule

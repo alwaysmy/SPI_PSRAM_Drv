@@ -119,82 +119,109 @@ module psram_usb_bridge #(
         end
     end
 
-    //================================================================-- 读路径：读前取 -> 32 字缓冲 -> PC（FWFT）
+    //================================================================-- 读路径：显式单 outstanding（1-in-flight）-> 32 字缓冲 -> PC（FWFT）
     reg [31:0] rbuf [0:31];
     reg [5:0]  rwc, rrc;
-    reg [1:0]  rflight;                    // [O2] 在飞读事务数（0..2，outstanding 预取）
+    localparam [1:0] R_IDLE   = 2'd0,
+                     R_REQ    = 2'd1,
+                     R_DATA   = 2'd2,
+                     R_CANCEL = 2'd3;
+    reg [1:0]  rstate;
+    wire [1:0] rflight = (rstate == R_IDLE) ? 2'd0 : 2'd1;  // 兼容顶层调试读取
     reg [2:0]  rinflight_beats;            // 当前回流事务的 8 个 32bit 返回拍
     reg [23:0] rptr;
-    reg [1:0]  ropen_d;
-    reg        raccepted;
-    reg        rdiscard;
-    reg        rden_d;                     // [P11] IP 在 rden 次拍才采样 r_data（ILA 实测）：
-                                           // pop 延迟一拍，保证 IP 次拍采到的仍是队头字
+    reg        rdiscard;                   // 本笔在飞读事务的丢弃标志（关流期间置位，排空后清零）
+    reg        rden_d;                     // [P11] IP 在 rden 次拍才采样 r_data（ILA 实测）
 
-    // [P11c] 占用计算：rwc/rrc 为 6 位自由跑环形计数（模 64），占用必须用同宽度
-    // 减法取模差——7 位扩展减法在 rwc 回绕（63->0）瞬间产生大数假占用（实测 avail=66
-    // -> empty 错 0 -> 每圈边界 IP 多读一字）。rden_d 在途扣减用比较式防第二次下溢。
     wire [5:0] occ6 = rwc - rrc;                      // 模 64 差 = 真实占用（0..63）
     assign r_empty = (occ6 <= {5'b0, rden_d});        // 在途请求耗尽即空
-    assign r_data  = rbuf[rrc[4:0]];       // 头字保持到 pop 落地次拍——IP 次拍采样正中
-    // rd_ready 为输入：由顶层提供（桥读缓冲足额，恒可收，见顶层 mux）
+    assign r_data  = rbuf[rrc[4:0]];                  // 头字保持到 pop 落地次拍
 
-    wire [5:0] rbuf_occ = occ6 - {5'b0, rden_d};   // 预取门控视角（模差再扣在途）
+    // 饱和扣减在途 rden_d，防止 occ6==0 && rden_d==1 时 6 位下溢为 63
+    wire [5:0] rbuf_occ = (occ6 > {5'b0, rden_d}) ? (occ6 - {5'b0, rden_d}) : 6'd0;
 
     always @(posedge bus_clk or negedge rst_n) begin
         if (!rst_n) begin
-            rwc <= 6'd0; rrc <= 6'd0; rflight <= 2'd0; rptr <= 24'd0;
-            ropen_d <= 2'b00;
+            rwc <= 6'd0; rrc <= 6'd0; rstate <= R_IDLE; rptr <= 24'd0;
             rd_req <= 1'b0; rd_addr <= 24'd0;
             rinflight_beats <= 3'd0;
-            raccepted <= 1'b0;
             rdiscard <= 1'b0;
             rden_d <= 1'b0;
         end else begin
-            ropen_d <= {ropen_d[0], r_open};
-            rden_d <= r_rden && !r_empty && r_open;   // [P11] ILA 实测 IP rden 全程 empty=0：
-                                                        // 组合 empty 门控成立，仅 pop 需延迟一拍
-            if (!r_open) begin                     // 通道关闭：指针归零、清缓冲
-                rwc <= 6'd0; rrc <= 6'd0;
-                rdiscard <= 1'b1;
-                rd_req <= 1'b0;
-                    rptr <= 24'd0;
-            end else begin
-                //------------------------------------------------ 发起读前取（仅通道 open；缓冲 <=16 字且无在飞；写屏障清后）
-                if (r_open && rflight != 2'd2 && !write_pending && rbuf_occ <= 6'd24) begin
-                    rd_addr <= rptr;
-                    rd_req  <= 1'b1;
-                    rflight <= rflight + 2'd1;
-                    rinflight_beats <= 3'd0;
-                    raccepted <= 1'b0;
+            rden_d <= r_rden && !r_empty && r_open;
+
+            if (!r_open) begin
+                rwc <= 6'd0;
+                rrc <= 6'd0;
+                rptr <= 24'd0;
+            end else if (rden_d && occ6 != 6'd0) begin
+                rrc <= rrc + 1'b1;
+            end
+
+            case (rstate)
+                R_IDLE: begin
+                    rd_req   <= 1'b0;
                     rdiscard <= 1'b0;
+                    if (r_open && !write_pending && rbuf_occ <= 6'd24) begin
+                        rd_addr         <= rptr;
+                        rd_req          <= 1'b1;
+                        rinflight_beats <= 3'd0;
+                        rstate          <= R_REQ;
+                    end
                 end
-                //------------------------------------------------ PC 取数（[P11] 延迟一拍弹：IP 次拍采样 r_data 正中头字）
-                // [P11b] avail==0 时的 rden_d 是幽灵在途（数据已耗尽），不得推进 rrc（防 rrc>rwc 负占用）
-                if (rden_d && occ6 != 6'd0)
-                    rrc <= rrc + 1'b1;
-            end
-            if (rd_accept && rd_req) begin
-                rd_req <= 1'b0;
-                raccepted <= 1'b1;
-            end
-            // rd_accept is registered: after withdrawing req, retain one cycle
-            // for an acceptance generated on the same edge as channel close.
-            if (rflight != 2'd0 && (rdiscard || !r_open) && !rd_req &&
-                !raccepted && !rd_accept) rflight <= rflight - 2'd1;   // 未接受的在飞撤销
-            // Accepted transfers must drain even while closed or reopened.
-            if (rflight != 2'd0 && rd_valid && rd_ready) begin
-                if (r_open && !rdiscard) begin
-                    rbuf[rwc[4:0]] <= rd_data;
-                    rwc <= rwc + 1'b1;
+
+                R_REQ: begin
+                    if (!r_open) begin
+                        rd_req   <= 1'b0;
+                        rdiscard <= 1'b1;
+                        if (rd_accept) begin
+                            rinflight_beats <= 3'd0;
+                            rstate          <= R_DATA;
+                        end else begin
+                            // rd_accept 为寄存输出：撤 req 后保留 1 拍观察是否同沿已被 core 接受
+                            rstate          <= R_CANCEL;
+                        end
+                    end else if (rd_accept) begin
+                        rd_req          <= 1'b0;
+                        rptr            <= rptr + 24'd32;
+                        rinflight_beats <= 3'd0;
+                        rstate          <= R_DATA;
+                    end
                 end
-                rinflight_beats <= rinflight_beats + 1'b1;
-                if (rinflight_beats == 3'd7) begin
-                    rflight <= rflight - 2'd1;          // 一笔回流完成
-                    raccepted <= 1'b0;
-                    rptr <= (rdiscard || !r_open) ? 24'd0 : rptr + 24'd32;
+
+                R_CANCEL: begin
+                    rd_req <= 1'b0;
+                    if (rd_accept) begin
+                        rinflight_beats <= 3'd0;
+                        rdiscard        <= 1'b1;
+                        rstate          <= R_DATA;
+                    end else begin
+                        rdiscard <= 1'b0;
+                        rstate   <= R_IDLE;
+                    end
                 end
-            end
+
+                R_DATA: begin
+                    rd_req <= 1'b0;
+                    if (!r_open)
+                        rdiscard <= 1'b1;
+                    if (rd_valid && rd_ready) begin
+                        if (r_open && !rdiscard) begin
+                            rbuf[rwc[4:0]] <= rd_data;
+                            rwc            <= rwc + 1'b1;
+                        end
+                        if (rinflight_beats == 3'd7) begin
+                            rinflight_beats <= 3'd0;
+                            rdiscard        <= 1'b0;
+                            rstate          <= R_IDLE;
+                        end else begin
+                            rinflight_beats <= rinflight_beats + 1'b1;
+                        end
+                    end
+                end
+
+                default: rstate <= R_IDLE;
+            endcase
         end
     end
 
