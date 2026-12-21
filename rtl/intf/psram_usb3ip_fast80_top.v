@@ -12,13 +12,19 @@
 //=============================================================================================
 
 module psram_usb3ip_fast80_top #(
-    parameter integer INIT_US     = 150,
-    parameter integer FORCE_SLOW  = 0,
-    parameter integer BURST_BYTES = 64,
-    parameter integer TCEM_US     = 3,
-    parameter integer TCPH_NS     = 50,
-    parameter integer TCHD_NS     = 20,
-    parameter integer PAGE_BYTES  = 1024
+    parameter integer INIT_US            = 150,
+    parameter integer FORCE_SLOW         = 0,
+    parameter integer BURST_BYTES        = 64,
+    parameter integer TCEM_US            = 3,
+    parameter integer TCPH_NS            = 50,
+    parameter integer TCHD_NS            = 20,
+    parameter integer PAGE_BYTES         = 1024,
+    parameter integer PSRAM_CLK_MHZ      = 160,
+    parameter real    MMCM_MULT_F        = 16.000,
+    parameter real    MMCM_DIV_F         = 5.000,
+    parameter integer RX_EXTRA_CYC       = 0,
+    parameter integer ENABLE_SELFTEST    = 1,
+    parameter integer ENABLE_DEBUG_STATS = 1
 )(
     input  wire        sys_clk,       // 50MHz（E15）——PHY 复位域、POR 与 160MHz MMCM 参考时钟
     input  wire        gtx_refclk_p,  // 125MHz（B6）
@@ -62,10 +68,10 @@ module psram_usb3ip_fast80_top #(
         .COMPENSATION         ("ZHOLD"),
         .STARTUP_WAIT         ("FALSE"),
         .DIVCLK_DIVIDE        (1),
-        .CLKFBOUT_MULT_F      (16.000),
+        .CLKFBOUT_MULT_F      (MMCM_MULT_F),
         .CLKFBOUT_PHASE       (0.000),
         .CLKIN1_PERIOD        (20.000),
-        .CLKOUT0_DIVIDE_F     (5.000),
+        .CLKOUT0_DIVIDE_F     (MMCM_DIV_F),
         .CLKOUT0_DUTY_CYCLE   (0.500),
         .CLKOUT0_PHASE        (0.000),
         .REF_JITTER1          (0.010)
@@ -319,7 +325,7 @@ module psram_usb3ip_fast80_top #(
     wire             bw_wr_valid, bw_rd_req;
 
     psram_native_wrap #(
-        .DW(32), .AW(23), .BURST_BYTES(BURST_BYTES), .CLK_FREQ_MHZ(160), .INIT_US(INIT_US)
+        .DW(32), .AW(23), .BURST_BYTES(BURST_BYTES), .CLK_FREQ_MHZ(PSRAM_CLK_MHZ), .INIT_US(INIT_US)
     ) u_native (
         .clk(psram_clk), .rst_n(psram_rst_n),
         .wr_addr(wr_addr), .wr_len(wr_len), .wr_data(wr_data),
@@ -338,12 +344,13 @@ module psram_usb3ip_fast80_top #(
     );
 
     psram_phy_stream #(
-        .CLK_FREQ_MHZ(160),
+        .CLK_FREQ_MHZ(PSRAM_CLK_MHZ),
         .TCEM_US(TCEM_US),
         .TCPH_NS(TCPH_NS),
         .TCHD_NS(TCHD_NS),
         .PAGE_BYTES(PAGE_BYTES),
-        .FORCE_SLOW(FORCE_SLOW)
+        .FORCE_SLOW(FORCE_SLOW),
+        .RX_EXTRA_CYC(RX_EXTRA_CYC)
     ) u_phy (
         .clk(psram_clk), .rst_n(psram_rst_n),
         .txn_req(txn_req), .txn_gnt(txn_gnt), .txn_wr(txn_wr), .txn_cmd(txn_cmd),
@@ -369,85 +376,104 @@ module psram_usb3ip_fast80_top #(
         .rd_data(rd_data), .rd_valid(rd_valid && use_bridge), .rd_ready(rd_ready)
     );
 
-    //================== 上电自测（psram_clk 160MHz 域，通过后移交桥）==================
+    //================== 上电自测（ENABLE_SELFTEST=1 上电自测一次后交桥；=0 零开销直连）==================
     localparam integer NBURST = 8;
     localparam [2:0] T_IDLE=3'd0, T_WR=3'd1, T_WWAIT=3'd2, T_RD=3'd3,
                      T_RWAIT=3'd4, T_CHK=3'd5, T_DONE=3'd6, T_FAIL=3'd7;
-    reg [2:0]  tst;
-    reg [2:0]  burst_i, beat_i;
-    assign use_bridge = (tst == T_DONE);
-    assign wr_addr  = use_bridge ? bw_wr_addr             : st_wr_addr;
-    assign wr_len   = use_bridge ? BURST_BYTES[LEN_W-1:0] : st_wr_len;
-    assign wr_data  = use_bridge ? bw_wr_data             : st_wr_data;
-    assign wr_valid = use_bridge ? bw_wr_valid            : st_wr_valid;
-    assign rd_addr  = use_bridge ? bw_rd_addr             : st_rd_addr;
-    assign rd_len   = use_bridge ? BURST_BYTES[LEN_W-1:0] : st_rd_len;
-    assign rd_req   = use_bridge ? bw_rd_req              : st_rd_req;
-    assign rd_ready = use_bridge ? 1'b1                   : st_rd_ready;
+    wire [2:0] tst;
 
-    function [31:0] exp_word(input [7:0] seed, input [2:0] b);
-        reg [7:0] s;
-        begin
-            s = seed + {5'd0, b};
-            exp_word = {s, ~s, s, ~s};
-        end
-    endfunction
-    wire [7:0] seed_i = 8'hA0 + {5'd0, burst_i};
+    generate
+        if (ENABLE_SELFTEST != 0) begin : g_selftest
+            reg [2:0] tst_r;
+            reg [2:0] burst_r, beat_r;
 
-    always @(posedge psram_clk or negedge psram_rst_n) begin
-        if (!psram_rst_n) begin
-            tst <= T_IDLE; burst_i <= 3'd0; beat_i <= 3'd0;
-            st_wr_addr <= 23'd0; st_rd_addr <= 23'd0;
-            st_wr_len <= 32; st_rd_len <= 32;
-            st_wr_valid <= 1'b0; st_wr_data <= 32'd0;
-            st_rd_req <= 1'b0; st_rd_ready <= 1'b0;
-        end else begin
-            case (tst)
-                T_IDLE: if (init_done) begin burst_i <= 3'd0; tst <= T_WR; end
-                T_WR: begin
-                    st_wr_addr  <= {12'h000, burst_i, 5'd0};
-                    st_wr_len   <= 32;
-                    st_wr_valid <= 1'b1;
-                    st_wr_data  <= exp_word(seed_i, 3'd0);
-                    beat_i      <= 3'd0;
-                    tst         <= T_WWAIT;
+            assign tst        = tst_r;
+            assign use_bridge = (tst_r == T_DONE);
+            assign wr_addr    = use_bridge ? bw_wr_addr             : st_wr_addr;
+            assign wr_len     = use_bridge ? BURST_BYTES[LEN_W-1:0] : st_wr_len;
+            assign wr_data    = use_bridge ? bw_wr_data             : st_wr_data;
+            assign wr_valid   = use_bridge ? bw_wr_valid            : st_wr_valid;
+            assign rd_addr    = use_bridge ? bw_rd_addr             : st_rd_addr;
+            assign rd_len     = use_bridge ? BURST_BYTES[LEN_W-1:0] : st_rd_len;
+            assign rd_req     = use_bridge ? bw_rd_req              : st_rd_req;
+            assign rd_ready   = use_bridge ? 1'b1                   : st_rd_ready;
+
+            function [31:0] exp_word(input [7:0] seed, input [2:0] b);
+                reg [7:0] s;
+                begin
+                    s = seed + {5'd0, b};
+                    exp_word = {s, ~s, s, ~s};
                 end
-                T_WWAIT: begin
-                    if (wr_ready) begin
-                        if (beat_i == 3'd7) begin
-                            st_wr_valid <= 1'b0;
-                            if (burst_i == NBURST-1) begin burst_i <= 3'd0; tst <= T_RD; end
-                            else begin burst_i <= burst_i + 3'd1; tst <= T_WR; end
-                        end else begin
-                            beat_i     <= beat_i + 3'd1;
-                            st_wr_data <= exp_word(seed_i, beat_i + 3'd1);
+            endfunction
+            wire [7:0] seed_i = 8'hA0 + {5'd0, burst_r};
+
+            always @(posedge psram_clk or negedge psram_rst_n) begin
+                if (!psram_rst_n) begin
+                    tst_r <= T_IDLE; burst_r <= 3'd0; beat_r <= 3'd0;
+                    st_wr_addr <= 23'd0; st_rd_addr <= 23'd0;
+                    st_wr_len <= 32; st_rd_len <= 32;
+                    st_wr_valid <= 1'b0; st_wr_data <= 32'd0;
+                    st_rd_req <= 1'b0; st_rd_ready <= 1'b0;
+                end else begin
+                    case (tst_r)
+                        T_IDLE: if (init_done) begin burst_r <= 3'd0; tst_r <= T_WR; end
+                        T_WR: begin
+                            st_wr_addr  <= {12'h000, burst_r, 5'd0};
+                            st_wr_len   <= 32;
+                            st_wr_valid <= 1'b1;
+                            st_wr_data  <= exp_word(seed_i, 3'd0);
+                            beat_r      <= 3'd0;
+                            tst_r       <= T_WWAIT;
                         end
-                    end
+                        T_WWAIT: begin
+                            if (wr_ready) begin
+                                if (beat_r == 3'd7) begin
+                                    st_wr_valid <= 1'b0;
+                                    if (burst_r == NBURST-1) begin burst_r <= 3'd0; tst_r <= T_RD; end
+                                    else begin burst_r <= burst_r + 3'd1; tst_r <= T_WR; end
+                                end else begin
+                                    beat_r     <= beat_r + 3'd1;
+                                    st_wr_data <= exp_word(seed_i, beat_r + 3'd1);
+                                end
+                            end
+                        end
+                        T_RD: begin
+                            st_rd_addr  <= {12'h000, burst_r, 5'd0};
+                            st_rd_len   <= 32;
+                            st_rd_req   <= 1'b1;
+                            st_rd_ready <= 1'b1;
+                            beat_r      <= 3'd0;
+                            tst_r       <= T_RWAIT;
+                        end
+                        T_RWAIT: if (rd_accept) begin st_rd_req <= 1'b0; tst_r <= T_CHK; end
+                        T_CHK: begin
+                            if (rd_valid) begin
+                                if (rd_data !== exp_word(seed_i, beat_r)) tst_r <= T_FAIL;
+                                else if (beat_r == 3'd7) begin
+                                    if (burst_r == NBURST-1) begin st_rd_ready <= 1'b0; tst_r <= T_DONE; end
+                                    else begin burst_r <= burst_r + 3'd1; tst_r <= T_RD; end
+                                end else beat_r <= beat_r + 3'd1;
+                            end
+                        end
+                        T_DONE: tst_r <= T_DONE;
+                        T_FAIL: tst_r <= T_FAIL;
+                        default: tst_r <= T_IDLE;
+                    endcase
                 end
-                T_RD: begin
-                    st_rd_addr  <= {12'h000, burst_i, 5'd0};
-                    st_rd_len   <= 32;
-                    st_rd_req   <= 1'b1;
-                    st_rd_ready <= 1'b1;
-                    beat_i      <= 3'd0;
-                    tst         <= T_RWAIT;
-                end
-                T_RWAIT: if (rd_accept) begin st_rd_req <= 1'b0; tst <= T_CHK; end
-                T_CHK: begin
-                    if (rd_valid) begin
-                        if (rd_data !== exp_word(seed_i, beat_i)) tst <= T_FAIL;
-                        else if (beat_i == 3'd7) begin
-                            if (burst_i == NBURST-1) begin st_rd_ready <= 1'b0; tst <= T_DONE; end
-                            else begin burst_i <= burst_i + 3'd1; tst <= T_RD; end
-                        end else beat_i <= beat_i + 3'd1;
-                    end
-                end
-                T_DONE: tst <= T_DONE;
-                T_FAIL: tst <= T_FAIL;
-                default: tst <= T_IDLE;
-            endcase
+            end
+        end else begin : g_no_selftest
+            assign tst        = init_done ? T_DONE : T_IDLE;
+            assign use_bridge = init_done;
+            assign wr_addr    = bw_wr_addr;
+            assign wr_len     = BURST_BYTES[LEN_W-1:0];
+            assign wr_data    = bw_wr_data;
+            assign wr_valid   = bw_wr_valid;
+            assign rd_addr    = bw_rd_addr;
+            assign rd_len     = BURST_BYTES[LEN_W-1:0];
+            assign rd_req     = bw_rd_req;
+            assign rd_ready   = 1'b1;
         end
-    end
+    endgenerate
 
     //================== 准静态状态同步（psram_clk -> usb_clk）与 8-bit 调试寄存器 ==================
     // 写排空状态先在 psram_clk 寄存 1 拍再同步，避免跨时钟域组合毛刺
@@ -498,22 +524,37 @@ module psram_usb3ip_fast80_top #(
     reg  [7:0]  d8_addr;
     reg         d8_pend;
     reg  [7:0]  d8_mux;
-    reg  [47:0] cnt_wren, cnt_rden;
+    wire [31:0] cnt_wren, cnt_rden;
 
     assign d8_full  = !usb_ready || d8_pend;
     assign d8_empty = !usb_ready || !d8_pend;
+
+    generate
+        if (ENABLE_DEBUG_STATS != 0) begin : g_dbg_stats
+            reg [31:0] cnt_wren_r, cnt_rden_r;
+            assign cnt_wren = cnt_wren_r;
+            assign cnt_rden = cnt_rden_r;
+            always @(posedge usb_clk or negedge usb_rst_n) begin
+                if (!usb_rst_n) begin
+                    cnt_wren_r <= 32'd0;
+                    cnt_rden_r <= 32'd0;
+                end else begin
+                    if (u_w_wren && u_w_open && use_bridge_usb && !wr_fifo_full)  cnt_wren_r <= cnt_wren_r + 32'd1;
+                    if (u_r_rden && u_r_open && use_bridge_usb && !rd_fifo_empty) cnt_rden_r <= cnt_rden_r + 32'd1;
+                end
+            end
+        end else begin : g_no_dbg_stats
+            assign cnt_wren = 32'd0;
+            assign cnt_rden = 32'd0;
+        end
+    endgenerate
 
     always @(posedge usb_clk or negedge usb_rst_n) begin
         if (!usb_rst_n) begin
             d8_pend  <= 1'b0;
             d8_addr  <= 8'd0;
             d8_rdata <= 8'd0;
-            cnt_wren <= 48'd0;
-            cnt_rden <= 48'd0;
         end else begin
-            if (u_w_wren && u_w_open && use_bridge_usb && !wr_fifo_full) cnt_wren <= cnt_wren + 48'd1;
-            if (u_r_rden && u_r_open && use_bridge_usb && !rd_fifo_empty) cnt_rden <= cnt_rden + 48'd1;
-
             if (warm_or_hot_reset) begin
                 d8_pend <= 1'b0;
             end else if (d8_wren && usb_ready && !d8_pend) begin
@@ -536,7 +577,7 @@ module psram_usb3ip_fast80_top #(
             8'h05: d8_mux = id1_s2;
             8'h06: d8_mux = usb_debug_status;
             8'h07: d8_mux = BURST_BYTES[7:0];
-            8'h08: d8_mux = 8'd160;                       // PSRAM 域工作时钟 MHz（fast_80m）
+            8'h08: d8_mux = PSRAM_CLK_MHZ[7:0];           // PSRAM 域工作时钟 MHz（160/200/216）
             8'h10: d8_mux = wptr_s2[7:0];
             8'h11: d8_mux = wptr_s2[15:8];
             8'h12: d8_mux = wptr_s2[23:16];

@@ -20,7 +20,8 @@ module psram_phy_stream #(
     parameter integer TCPH_NS      = 50,     // 事务/分段间 CS# 最小高电平时间（ns）
     parameter integer TCHD_NS      = 20,     // 末沿 SCK 后 CS# 最小保持时间（ns）
     parameter integer PAGE_BYTES   = 1024,   // 线性页边界（字节），跨页自动拆段
-    parameter integer FORCE_SLOW   = 0       // 1=QPI 数据段也强制慢速分频（调试/降频用）
+    parameter integer FORCE_SLOW   = 0,      // 1=QPI 数据段也强制慢速分频（调试/降频用）
+    parameter integer RX_EXTRA_CYC = 0       // 0=2拍环回(<=80MHz); 1=3拍环回(>=100MHz 高速采样试验)
 )(
     input  wire        clk,
     input  wire        rst_n,
@@ -54,8 +55,9 @@ module psram_phy_stream #(
     // -------------------------------------------------------------------------
     // 时序与分段参数计算（编译期常量）
     // -------------------------------------------------------------------------
-    // init 慢速分频：保证 init 期间 SCLK <= 33 MHz（125MHz -> /4=31.25MHz；160MHz -> /6=26.67MHz）
-    localparam [1:0] INIT_DIV     = (CLK_FREQ_MHZ > 132) ? 2'd2 : 2'd1;
+    // init 慢速分频：保证 init 期间 SCLK <= 33 MHz（125MHz -> /4=31.25MHz；160MHz -> /6=26.67MHz；200~216MHz -> /8=25~27MHz）
+    localparam [1:0] INIT_DIV     = (CLK_FREQ_MHZ > 198) ? 2'd3 :
+                                    (CLK_FREQ_MHZ > 132) ? 2'd2 : 2'd1;
     localparam integer SCLK_DIV_F = (FORCE_SLOW != 0) ? ((INIT_DIV + 1) * 2) : 2;
     localparam integer SCLK_MHZ   = CLK_FREQ_MHZ / SCLK_DIV_F;
 
@@ -201,48 +203,58 @@ module psram_phy_stream #(
                       l_qpi         ? douten_qpi : douten_spi;
 
     // -------------------------------------------------------------------------
-    // 接收捕获管线（精确对齐 qspi_io 2 clk 环回延迟）
+    // 接收捕获管线（精确对齐 qspi_io 2 clk 环回延迟；RX_EXTRA_CYC=1 时额外延 1 拍用于 >=100MHz 高速标定）
     // -------------------------------------------------------------------------
     wire cap_en      = in_data && !l_wr && tick_step;
     wire cap_b_end   = l_qpi ? d_off[0] : (d_off[2:0] == 3'd7);
 
-    reg       cap_en_d1, cap_en_d2;
-    reg       cap_quad_d1, cap_quad_d2;
-    reg       cap_bend_d1, cap_bend_d2;
+    reg       cap_en_d1, cap_en_d2, cap_en_d3;
+    reg       cap_quad_d1, cap_quad_d2, cap_quad_d3;
+    reg       cap_bend_d1, cap_bend_d2, cap_bend_d3;
     reg [7:0] rx_shift;
+
+    wire cap_fire = (RX_EXTRA_CYC != 0) ? cap_en_d3   : cap_en_d2;
+    wire cap_quad = (RX_EXTRA_CYC != 0) ? cap_quad_d3 : cap_quad_d2;
+    wire cap_bend = (RX_EXTRA_CYC != 0) ? cap_bend_d3 : cap_bend_d2;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             cap_en_d1   <= 1'b0;
             cap_en_d2   <= 1'b0;
+            cap_en_d3   <= 1'b0;
             cap_quad_d1 <= 1'b0;
             cap_quad_d2 <= 1'b0;
+            cap_quad_d3 <= 1'b0;
             cap_bend_d1 <= 1'b0;
             cap_bend_d2 <= 1'b0;
+            cap_bend_d3 <= 1'b0;
             rx_shift    <= 8'd0;
             rbyte       <= 8'd0;
             rbyte_valid <= 1'b0;
         end else begin
             cap_en_d1   <= cap_en;
             cap_en_d2   <= cap_en_d1;
+            cap_en_d3   <= cap_en_d2;
             cap_quad_d1 <= l_qpi;
             cap_quad_d2 <= cap_quad_d1;
+            cap_quad_d3 <= cap_quad_d2;
             cap_bend_d1 <= cap_b_end;
             cap_bend_d2 <= cap_bend_d1;
+            cap_bend_d3 <= cap_bend_d2;
 
             if (rbyte_valid && rbyte_ready)
                 rbyte_valid <= 1'b0;
 
-            if (cap_en_d2) begin
-                if (cap_quad_d2) begin
+            if (cap_fire) begin
+                if (cap_quad) begin
                     rx_shift <= {rx_shift[3:0], e_din};
-                    if (cap_bend_d2) begin
+                    if (cap_bend) begin
                         rbyte       <= {rx_shift[3:0], e_din};
                         rbyte_valid <= 1'b1;
                     end
                 end else begin
                     rx_shift <= {rx_shift[6:0], e_din[1]};
-                    if (cap_bend_d2) begin
+                    if (cap_bend) begin
                         rbyte       <= {rx_shift[6:0], e_din[1]};
                         rbyte_valid <= 1'b1;
                     end
