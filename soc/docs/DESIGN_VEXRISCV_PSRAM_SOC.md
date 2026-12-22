@@ -96,3 +96,16 @@
      - `u_bootrom`：`20 LUT / 25 FF / 4 RAMB36`。
    - **位流产物**：`build/vexriscv_psram_prj/vexriscv_psram_prj.runs/impl_1/vexriscv_psram_board_top.bit`（874,168 B，`.bin` 同步生成，含 `UNUSEDPIN PULLUP`）。
    - **构建前提**：运行 Vivado 构建脚本前先执行 `soc/fw/build_fw.ps1` 生成 `soc/fw/build/bootrom.hex`。
+5. **实板验收（`19E80DA` SRAM 烧录 + CH32V305 虚拟串口 `COM17` / `115200 8N1`，2026-12-22）**：
+   - JTAG 烧录：`program_psram_19e80da.tcl` 烧录 `vexriscv_psram_board_top.bit`（`End of startup status: HIGH`，`PROGRAM_19E80DA_OK`）；
+   - 串口链路确认：`FTDIBUS\VID_0403+PID_6010+XL19E80DB`（`COM17`）发送任意字符经 `N4 (uart_rx)` 触发复测、经 `N3 (uart_tx)` 稳定回传，连续 3 轮触发 100% 一致（每轮 215 字节，0 乱码）：
+     ```text
+     VexRiscv RV32IMAC + PSRAM AXI4-CDC Boot!
+     PSRAM_STATUS=0x00000003
+     [T1] 8KB Cache WB/Refill PASS
+     [T2] Byte/Halfword Narrow PASS
+     [T3] RV32A LR/SC + AMO PASS
+     [T4] Execute Code From PSRAM PASS
+     ALL PASS cycles=0x001BBDD4
+     ```
+   - `PSRAM_STATUS=0x00000003` 确认上电 360° 动态调相与 256 B 自测全部通过（`init_done=1`、`cal_pass=1`、`dbg_info=0x00`）；`cycles=0x001BBDD4`（约 `18.18 ms @ 100 MHz`，其中约 `16.4 ms` 为 `115200 bps` 同步打印耗时，实际 T1–T4 PSRAM 访存与执行耗时约 `1.8 ms`）。
