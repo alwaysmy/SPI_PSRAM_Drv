@@ -1,0 +1,683 @@
+`timescale 1ns / 1ps
+//=============================================================================================
+// vexriscv_psram_board_top : xc7a35tcsg325-2 VexRiscv RV32IMAC + 131.25MHz PSRAM 上板顶层
+//
+// 时钟与复位：
+//   · sys_clk (50 MHz, E15) -> PLLE2_BASE  -> soc_clk (100.00 MHz)：VexRiscv + Xbar + BootROM + UART + AXI4 前端
+//   · sys_clk (50 MHz, E15) -> MMCME2_ADV  -> psram_clk (131.25 MHz) + psram_rx_clk (动态 360° 细相移)
+//   · 跨时钟桥：psram_native_cdc（4 路分布式 LUTRAM async_fifo，0 BRAM），双锁相环统一复位协同
+//
+// 引脚映射（Artix-7 GTP USB3 WCH MCU 载板，SCH RevB.1）：
+//   · uart_rx = N4 (IO_L10N_T1_34 <- CH32V305 PC2/UART7TX)
+//   · uart_tx = N3 (IO_L11P_T1_SRCC_34 -> CH32V305 PC3/UART7RX)
+//   · psram   = U7(csn), T3(sclk), R3/V6/U6/T4(io[3:0])
+//   · led     = U10(led[0] 心跳/PASS), K18(led[1] 校准或测试 FAIL)
+//=============================================================================================
+
+`default_nettype none
+
+module vexriscv_psram_board_top #(
+    parameter integer SOC_PLL_DIV      = 10,          // 1000 MHz / 10 = 100.00 MHz (可调 12 = 83.33 MHz)
+    parameter integer SOC_CLK_HZ       = 100_000_000,
+    parameter integer UART_BAUD        = 115200,
+    parameter integer INIT_US          = 150,
+    parameter integer BURST_BYTES      = 256,
+    parameter integer TCEM_US          = 5,
+    parameter integer TCPH_NS          = 50,
+    parameter integer TCHD_NS          = 20,
+    parameter integer PAGE_BYTES       = 1024,
+    parameter integer PSRAM_CLK_MHZ    = 131,
+    parameter integer PSRAM_CLK_HZ     = 131_250_000,
+    parameter integer MMCM_MULT_F      = 21,
+    parameter integer MMCM_DIV_F       = 8,
+    parameter integer RX_CLK_PHASE     = 135,
+    parameter integer ENABLE_PHASE_CAL = 1,
+    parameter integer ENABLE_SELFTEST  = 1,
+    parameter integer USER_ADDR_LIMIT  = 8387584,     // 23'h7FFC00：保留顶 1 KB 给动态调相与自测
+    parameter         ROM_HEX          = "bootrom.hex"
+)(
+    input  wire        sys_clk,       // 50 MHz (E15, LVCMOS25)
+
+    // ---- CH32V305 板上串口（Bank 34, LVCMOS33）----
+    input  wire        uart_rx,       // N4
+    output wire        uart_tx,       // N3
+
+    // ---- PSRAM 引脚（Bank 34, LVCMOS33）----
+    output wire        psram_csn,
+    output wire        psram_sclk,
+    inout  wire [3:0]  psram_io,
+
+    // ---- LED（U10 / K18）----
+    output wire [1:0]  led
+);
+
+    localparam integer LEN_W         = $clog2(BURST_BYTES + 1);
+    localparam integer USE_DYN_CAL   = (ENABLE_PHASE_CAL != 0) ? 1 : 0;
+    localparam [22:0]  RESV_ST_BASE  = 23'h7FFC00;
+    localparam [22:0]  RESV_CAL_BASE = 23'h7FFD00;
+
+    //================== 1. 50MHz 缓冲 + 256 拍上电 POR ==================
+    wire sys_clk_ibuf, sys_clk_50m;
+    IBUF u_sys_clk_ibuf (.I(sys_clk), .O(sys_clk_ibuf));
+    BUFG u_sys_clk_bufg (.I(sys_clk_ibuf), .O(sys_clk_50m));
+
+    reg [7:0] por_cnt     = 8'h00;
+    reg       por_rst_n_r = 1'b0;
+    always @(posedge sys_clk_50m) begin
+        if (por_cnt != 8'hFF)
+            por_cnt <= por_cnt + 8'h01;
+        por_rst_n_r <= (por_cnt == 8'hFF);
+    end
+    wire por_rst_n = por_rst_n_r;
+
+    //================== 2. SoC PLL (50 MHz -> 100.00 MHz soc_clk) ==================
+    wire soc_pll_fb, soc_clk_unbuf, soc_clk, soc_pll_locked;
+
+    PLLE2_BASE #(
+        .BANDWIDTH          ("OPTIMIZED"),
+        .CLKFBOUT_MULT      (20),           // VCO = 50 * 20 = 1000 MHz
+        .CLKFBOUT_PHASE     (0.000),
+        .CLKIN1_PERIOD      (20.000),
+        .CLKOUT0_DIVIDE     (SOC_PLL_DIV),  // 1000 / 10 = 100.00 MHz
+        .CLKOUT0_DUTY_CYCLE (0.500),
+        .CLKOUT0_PHASE      (0.000),
+        .DIVCLK_DIVIDE      (1),
+        .REF_JITTER1        (0.010),
+        .STARTUP_WAIT       ("FALSE")
+    ) u_soc_pll (
+        .CLKIN1   (sys_clk_50m),
+        .CLKFBIN  (soc_pll_fb),
+        .CLKFBOUT (soc_pll_fb),
+        .CLKOUT0  (soc_clk_unbuf),
+        .CLKOUT1  (), .CLKOUT2 (), .CLKOUT3 (), .CLKOUT4 (), .CLKOUT5 (),
+        .LOCKED   (soc_pll_locked),
+        .PWRDWN   (1'b0),
+        .RST      (~por_rst_n)
+    );
+    BUFG u_soc_clk_bufg (.I(soc_clk_unbuf), .O(soc_clk));
+
+    //================== 3. PSRAM 黄金 MMCM (131.25 MHz + 动态细相移 RX 时钟) ==================
+    wire mmcm_fb_out, mmcm_fb_bufg;
+    wire psram_clk_unbuf, psram_clk;
+    wire psram_rx_clk_unbuf, psram_rx_clk;
+    wire psram_mmcm_locked;
+    wire ps_done;
+    reg  ps_en_r, ps_incdec_r;
+
+    MMCME2_ADV #(
+        .BANDWIDTH            ("OPTIMIZED"),
+        .COMPENSATION         ("ZHOLD"),
+        .STARTUP_WAIT         ("FALSE"),
+        .DIVCLK_DIVIDE        (1),
+        .CLKFBOUT_MULT_F      (MMCM_MULT_F * 1.000),
+        .CLKFBOUT_PHASE       (0.000),
+        .CLKFBOUT_USE_FINE_PS ("FALSE"),
+        .CLKIN1_PERIOD        (20.000),
+        .CLKOUT0_DIVIDE_F     (MMCM_DIV_F * 1.000),
+        .CLKOUT0_DUTY_CYCLE   (0.500),
+        .CLKOUT0_PHASE        (0.000),
+        .CLKOUT0_USE_FINE_PS  ("FALSE"),
+        .CLKOUT1_DIVIDE       (MMCM_DIV_F),
+        .CLKOUT1_DUTY_CYCLE   (0.500),
+        .CLKOUT1_PHASE        (RX_CLK_PHASE * 1.000),
+        .CLKOUT1_USE_FINE_PS  ((USE_DYN_CAL != 0) ? "TRUE" : "FALSE"),
+        .REF_JITTER1          (0.010)
+    ) u_psram_mmcm (
+        .CLKIN1   (sys_clk_50m), .CLKIN2 (1'b0), .CLKINSEL (1'b1),
+        .CLKFBIN  (mmcm_fb_bufg), .CLKFBOUT (mmcm_fb_out), .CLKFBOUTB (),
+        .CLKOUT0  (psram_clk_unbuf), .CLKOUT0B (),
+        .CLKOUT1  (psram_rx_clk_unbuf), .CLKOUT1B (),
+        .CLKOUT2  (), .CLKOUT2B (), .CLKOUT3 (), .CLKOUT3B (),
+        .CLKOUT4  (), .CLKOUT5  (), .CLKOUT6 (),
+        .LOCKED   (psram_mmcm_locked),
+        .PWRDWN   (1'b0),
+        .RST      (~por_rst_n),
+        .DADDR    (7'd0), .DCLK (1'b0), .DEN (1'b0), .DI (16'd0), .DO (), .DRDY (), .DWE (1'b0),
+        .PSCLK    ((USE_DYN_CAL != 0) ? psram_clk   : 1'b0),
+        .PSEN     ((USE_DYN_CAL != 0) ? ps_en_r     : 1'b0),
+        .PSINCDEC ((USE_DYN_CAL != 0) ? ps_incdec_r : 1'b0),
+        .PSDONE   (ps_done),
+        .CLKINSTOPPED (), .CLKFBSTOPPED ()
+    );
+
+    BUFG u_mmcm_fb_bufg       (.I(mmcm_fb_out),        .O(mmcm_fb_bufg));
+    BUFG u_psram_clk_bufg     (.I(psram_clk_unbuf),    .O(psram_clk));
+    BUFG u_psram_rx_clk_bufg  (.I(psram_rx_clk_unbuf), .O(psram_rx_clk));
+
+    // 统一双锁相环异步置位、同步释放复位树
+    wire both_locked = psram_mmcm_locked && soc_pll_locked;
+
+    (* ASYNC_REG = "TRUE" *) reg [4:0] psram_rst_sync;
+    (* ASYNC_REG = "TRUE" *) reg [4:0] soc_rst_sync;
+    always @(posedge psram_clk or negedge both_locked) begin
+        if (!both_locked) psram_rst_sync <= 5'b00000;
+        else              psram_rst_sync <= {psram_rst_sync[3:0], 1'b1};
+    end
+    always @(posedge soc_clk or negedge both_locked) begin
+        if (!both_locked) soc_rst_sync <= 5'b00000;
+        else              soc_rst_sync <= {soc_rst_sync[3:0], 1'b1};
+    end
+    wire psram_rst_n = psram_rst_sync[4];
+    wire soc_rst_n   = soc_rst_sync[4];
+
+    //================== 4. soc_clk 域：VexRiscv + Xbar + BootROM + MMIO + AXI4 前端 ==================
+    wire        ib_arvalid, ib_arready, ib_rvalid, ib_rready, ib_rlast;
+    wire [31:0] ib_araddr, ib_rdata;
+    wire [0:0]  ib_arid, ib_rid;
+    wire [7:0]  ib_arlen;
+    wire [2:0]  ib_arsize;
+    wire [1:0]  ib_arburst, ib_rresp;
+
+    wire        db_awvalid, db_awready, db_wvalid, db_wready, db_wlast, db_bvalid, db_bready;
+    wire [31:0] db_awaddr, db_wdata;
+    wire [0:0]  db_awid, db_bid;
+    wire [7:0]  db_awlen;
+    wire [2:0]  db_awsize;
+    wire [1:0]  db_awburst, db_bresp;
+    wire [3:0]  db_wstrb;
+
+    wire        db_arvalid, db_arready, db_rvalid, db_rready, db_rlast;
+    wire [31:0] db_araddr, db_rdata;
+    wire [0:0]  db_arid, db_rid;
+    wire [7:0]  db_arlen;
+    wire [2:0]  db_arsize;
+    wire [1:0]  db_arburst, db_rresp;
+
+    VexRiscvPsramAxi4 u_cpu (
+        .clk               (soc_clk),
+        .resetn            (soc_rst_n),
+        .timerInterrupt    (1'b0),
+        .externalInterrupt (1'b0),
+        .softwareInterrupt (1'b0),
+        .iBusAxi_arvalid   (ib_arvalid), .iBusAxi_arready (ib_arready),
+        .iBusAxi_araddr    (ib_araddr),  .iBusAxi_arid    (ib_arid),
+        .iBusAxi_arregion  (),           .iBusAxi_arlen   (ib_arlen),
+        .iBusAxi_arsize    (ib_arsize),  .iBusAxi_arburst (ib_arburst),
+        .iBusAxi_arlock    (),           .iBusAxi_arcache (),
+        .iBusAxi_arqos     (),           .iBusAxi_arprot  (),
+        .iBusAxi_rvalid    (ib_rvalid),  .iBusAxi_rready  (ib_rready),
+        .iBusAxi_rdata     (ib_rdata),   .iBusAxi_rid     (ib_rid),
+        .iBusAxi_rresp     (ib_rresp),   .iBusAxi_rlast   (ib_rlast),
+        .dBusAxi_awvalid   (db_awvalid), .dBusAxi_awready (db_awready),
+        .dBusAxi_awaddr    (db_awaddr),  .dBusAxi_awid    (db_awid),
+        .dBusAxi_awregion  (),           .dBusAxi_awlen   (db_awlen),
+        .dBusAxi_awsize    (db_awsize),  .dBusAxi_awburst (db_awburst),
+        .dBusAxi_awlock    (),           .dBusAxi_awcache (),
+        .dBusAxi_awqos     (),           .dBusAxi_awprot  (),
+        .dBusAxi_wvalid    (db_wvalid),  .dBusAxi_wready  (db_wready),
+        .dBusAxi_wdata     (db_wdata),   .dBusAxi_wstrb   (db_wstrb),
+        .dBusAxi_wlast     (db_wlast),
+        .dBusAxi_bvalid    (db_bvalid),  .dBusAxi_bready  (db_bready),
+        .dBusAxi_bid       (db_bid),     .dBusAxi_bresp   (db_bresp),
+        .dBusAxi_arvalid   (db_arvalid), .dBusAxi_arready (db_arready),
+        .dBusAxi_araddr    (db_araddr),  .dBusAxi_arid    (db_arid),
+        .dBusAxi_arregion  (),           .dBusAxi_arlen   (db_arlen),
+        .dBusAxi_arsize    (db_arsize),  .dBusAxi_arburst (db_arburst),
+        .dBusAxi_arlock    (),           .dBusAxi_arcache (),
+        .dBusAxi_arqos     (),           .dBusAxi_arprot  (),
+        .dBusAxi_rvalid    (db_rvalid),  .dBusAxi_rready  (db_rready),
+        .dBusAxi_rdata     (db_rdata),   .dBusAxi_rid     (db_rid),
+        .dBusAxi_rresp     (db_rresp),   .dBusAxi_rlast   (db_rlast)
+    );
+
+    wire [3:0]  s0_awid, s0_bid, s0_arid, s0_rid;
+    wire [31:0] s0_awaddr, s0_wdata, s0_araddr, s0_rdata;
+    wire [7:0]  s0_awlen, s0_arlen; wire [2:0] s0_awsize, s0_arsize;
+    wire [1:0]  s0_awburst, s0_bresp, s0_arburst, s0_rresp; wire [3:0] s0_wstrb;
+    wire        s0_awvalid, s0_awready, s0_wvalid, s0_wready, s0_wlast, s0_bvalid, s0_bready;
+    wire        s0_arvalid, s0_arready, s0_rvalid, s0_rready, s0_rlast;
+
+    wire [3:0]  s1_awid, s1_bid, s1_arid, s1_rid;
+    wire [31:0] s1_awaddr, s1_wdata, s1_araddr, s1_rdata;
+    wire [7:0]  s1_awlen, s1_arlen; wire [2:0] s1_awsize, s1_arsize;
+    wire [1:0]  s1_awburst, s1_bresp, s1_arburst, s1_rresp; wire [3:0] s1_wstrb;
+    wire        s1_awvalid, s1_awready, s1_wvalid, s1_wready, s1_wlast, s1_bvalid, s1_bready;
+    wire        s1_arvalid, s1_arready, s1_rvalid, s1_rready, s1_rlast;
+
+    wire [3:0]  s2_awid, s2_bid, s2_arid, s2_rid;
+    wire [31:0] s2_awaddr, s2_wdata, s2_araddr, s2_rdata;
+    wire [7:0]  s2_awlen, s2_arlen; wire [2:0] s2_awsize, s2_arsize;
+    wire [1:0]  s2_awburst, s2_bresp, s2_arburst, s2_rresp; wire [3:0] s2_wstrb;
+    wire        s2_awvalid, s2_awready, s2_wvalid, s2_wready, s2_wlast, s2_bvalid, s2_bready;
+    wire        s2_arvalid, s2_arready, s2_rvalid, s2_rready, s2_rlast;
+
+    rv_axi4_xbar #(.ID_WIDTH(4)) u_xbar (
+        .clk(soc_clk), .rst_n(soc_rst_n),
+        .m0_arid(ib_arid), .m0_araddr(ib_araddr), .m0_arlen(ib_arlen), .m0_arsize(ib_arsize), .m0_arburst(ib_arburst),
+        .m0_arvalid(ib_arvalid), .m0_arready(ib_arready),
+        .m0_rid(ib_rid), .m0_rdata(ib_rdata), .m0_rresp(ib_rresp), .m0_rlast(ib_rlast), .m0_rvalid(ib_rvalid), .m0_rready(ib_rready),
+        .m1_awid(db_awid), .m1_awaddr(db_awaddr), .m1_awlen(db_awlen), .m1_awsize(db_awsize), .m1_awburst(db_awburst),
+        .m1_awvalid(db_awvalid), .m1_awready(db_awready),
+        .m1_wdata(db_wdata), .m1_wstrb(db_wstrb), .m1_wlast(db_wlast), .m1_wvalid(db_wvalid), .m1_wready(db_wready),
+        .m1_bid(db_bid), .m1_bresp(db_bresp), .m1_bvalid(db_bvalid), .m1_bready(db_bready),
+        .m1_arid(db_arid), .m1_araddr(db_araddr), .m1_arlen(db_arlen), .m1_arsize(db_arsize), .m1_arburst(db_arburst),
+        .m1_arvalid(db_arvalid), .m1_arready(db_arready),
+        .m1_rid(db_rid), .m1_rdata(db_rdata), .m1_rresp(db_rresp), .m1_rlast(db_rlast), .m1_rvalid(db_rvalid), .m1_rready(db_rready),
+        .s0_awid(s0_awid), .s0_awaddr(s0_awaddr), .s0_awlen(s0_awlen), .s0_awsize(s0_awsize), .s0_awburst(s0_awburst), .s0_awvalid(s0_awvalid), .s0_awready(s0_awready),
+        .s0_wdata(s0_wdata), .s0_wstrb(s0_wstrb), .s0_wlast(s0_wlast), .s0_wvalid(s0_wvalid), .s0_wready(s0_wready),
+        .s0_bid(s0_bid), .s0_bresp(s0_bresp), .s0_bvalid(s0_bvalid), .s0_bready(s0_bready),
+        .s0_arid(s0_arid), .s0_araddr(s0_araddr), .s0_arlen(s0_arlen), .s0_arsize(s0_arsize), .s0_arburst(s0_arburst), .s0_arvalid(s0_arvalid), .s0_arready(s0_arready),
+        .s0_rid(s0_rid), .s0_rdata(s0_rdata), .s0_rresp(s0_rresp), .s0_rlast(s0_rlast), .s0_rvalid(s0_rvalid), .s0_rready(s0_rready),
+        .s1_awid(s1_awid), .s1_awaddr(s1_awaddr), .s1_awlen(s1_awlen), .s1_awsize(s1_awsize), .s1_awburst(s1_awburst), .s1_awvalid(s1_awvalid), .s1_awready(s1_awready),
+        .s1_wdata(s1_wdata), .s1_wstrb(s1_wstrb), .s1_wlast(s1_wlast), .s1_wvalid(s1_wvalid), .s1_wready(s1_wready),
+        .s1_bid(s1_bid), .s1_bresp(s1_bresp), .s1_bvalid(s1_bvalid), .s1_bready(s1_bready),
+        .s1_arid(s1_arid), .s1_araddr(s1_araddr), .s1_arlen(s1_arlen), .s1_arsize(s1_arsize), .s1_arburst(s1_arburst), .s1_arvalid(s1_arvalid), .s1_arready(s1_arready),
+        .s1_rid(s1_rid), .s1_rdata(s1_rdata), .s1_rresp(s1_rresp), .s1_rlast(s1_rlast), .s1_rvalid(s1_rvalid), .s1_rready(s1_rready),
+        .s2_awid(s2_awid), .s2_awaddr(s2_awaddr), .s2_awlen(s2_awlen), .s2_awsize(s2_awsize), .s2_awburst(s2_awburst), .s2_awvalid(s2_awvalid), .s2_awready(s2_awready),
+        .s2_wdata(s2_wdata), .s2_wstrb(s2_wstrb), .s2_wlast(s2_wlast), .s2_wvalid(s2_wvalid), .s2_wready(s2_wready),
+        .s2_bid(s2_bid), .s2_bresp(s2_bresp), .s2_bvalid(s2_bvalid), .s2_bready(s2_bready),
+        .s2_arid(s2_arid), .s2_araddr(s2_araddr), .s2_arlen(s2_arlen), .s2_arsize(s2_arsize), .s2_arburst(s2_arburst), .s2_arvalid(s2_arvalid), .s2_arready(s2_arready),
+        .s2_rid(s2_rid), .s2_rdata(s2_rdata), .s2_rresp(s2_rresp), .s2_rlast(s2_rlast), .s2_rvalid(s2_rvalid), .s2_rready(s2_rready)
+    );
+
+    axi4_bootrom #(
+        .ADDR_WIDTH (14),
+        .ID_WIDTH   (4),
+        .INIT_HEX   (ROM_HEX)
+    ) u_bootrom (
+        .clk(soc_clk), .rst_n(soc_rst_n),
+        .s_axi_awid(s0_awid), .s_axi_awaddr(s0_awaddr), .s_axi_awlen(s0_awlen), .s_axi_awsize(s0_awsize), .s_axi_awburst(s0_awburst), .s_axi_awvalid(s0_awvalid), .s_axi_awready(s0_awready),
+        .s_axi_wdata(s0_wdata), .s_axi_wstrb(s0_wstrb), .s_axi_wlast(s0_wlast), .s_axi_wvalid(s0_wvalid), .s_axi_wready(s0_wready),
+        .s_axi_bid(s0_bid), .s_axi_bresp(s0_bresp), .s_axi_bvalid(s0_bvalid), .s_axi_bready(s0_bready),
+        .s_axi_arid(s0_arid), .s_axi_araddr(s0_araddr), .s_axi_arlen(s0_arlen), .s_axi_arsize(s0_arsize), .s_axi_arburst(s0_arburst), .s_axi_arvalid(s0_arvalid), .s_axi_arready(s0_arready),
+        .s_axi_rid(s0_rid), .s_axi_rdata(s0_rdata), .s_axi_rresp(s0_rresp), .s_axi_rlast(s0_rlast), .s_axi_rvalid(s0_rvalid), .s_axi_rready(s0_rready)
+    );
+
+    wire             axi_init_done;
+    wire [22:0]      s_wr_addr, s_rd_addr;
+    wire [LEN_W-1:0] s_wr_len,  s_rd_len;
+    wire [31:0]      s_wr_data, s_rd_data;
+    wire             s_wr_valid, s_wr_ready, s_wr_done, s_wr_err;
+    wire             s_rd_req,   s_rd_accept, s_rd_valid, s_rd_ready, s_rd_err;
+
+    psram_axi4_to_native #(
+        .DATA_WIDTH        (32),
+        .ADDR_WIDTH        (23),
+        .USER_ADDR_LIMIT   (USER_ADDR_LIMIT),
+        .ID_WIDTH          (4),
+        .BURST_BYTES       (BURST_BYTES),
+        .EN_HAZARD_BARRIER (1)
+    ) u_axi4_to_native (
+        .clk       (soc_clk),
+        .rst_n     (soc_rst_n),
+        .awid      (s1_awid), .awaddr(s1_awaddr[22:0]), .awlen(s1_awlen), .awsize(s1_awsize), .awburst(s1_awburst), .awvalid(s1_awvalid), .awready(s1_awready),
+        .wdata     (s1_wdata), .wstrb(s1_wstrb), .wlast(s1_wlast), .wvalid(s1_wvalid), .wready(s1_wready),
+        .bid       (s1_bid), .bresp(s1_bresp), .bvalid(s1_bvalid), .bready(s1_bready),
+        .arid      (s1_arid), .araddr(s1_araddr[22:0]), .arlen(s1_arlen), .arsize(s1_arsize), .arburst(s1_arburst), .arvalid(s1_arvalid), .arready(s1_arready),
+        .rid       (s1_rid), .rdata(s1_rdata), .rresp(s1_rresp), .rlast(s1_rlast), .rvalid(s1_rvalid), .rready(s1_rready),
+        .init_done (axi_init_done),
+        .wr_addr   (s_wr_addr), .wr_len(s_wr_len), .wr_data(s_wr_data), .wr_valid(s_wr_valid), .wr_ready(s_wr_ready), .wr_done(s_wr_done), .wr_err(s_wr_err),
+        .rd_addr   (s_rd_addr), .rd_len(s_rd_len), .rd_req(s_rd_req), .rd_accept(s_rd_accept), .rd_data(s_rd_data), .rd_valid(s_rd_valid), .rd_ready(s_rd_ready), .rd_err(s_rd_err)
+    );
+
+    wire [1:0] soc_led;
+    wire       cal_pass_w;
+    wire [7:0] dbg_info;
+
+    axi4_mmio_regs #(
+        .ID_WIDTH  (4),
+        .CLK_FREQ  (SOC_CLK_HZ),
+        .BAUD_RATE (UART_BAUD)
+    ) u_mmio (
+        .clk               (soc_clk),
+        .rst_n             (soc_rst_n),
+        .s_axi_awid        (s2_awid), .s_axi_awaddr(s2_awaddr), .s_axi_awlen(s2_awlen), .s_axi_awsize(s2_awsize), .s_axi_awburst(s2_awburst), .s_axi_awvalid(s2_awvalid), .s_axi_awready(s2_awready),
+        .s_axi_wdata       (s2_wdata), .s_axi_wstrb(s2_wstrb), .s_axi_wlast(s2_wlast), .s_axi_wvalid(s2_wvalid), .s_axi_wready(s2_wready),
+        .s_axi_bid         (s2_bid), .s_axi_bresp(s2_bresp), .s_axi_bvalid(s2_bvalid), .s_axi_bready(s2_bready),
+        .s_axi_arid        (s2_arid), .s_axi_araddr(s2_araddr), .s_axi_arlen(s2_arlen), .s_axi_arsize(s2_arsize), .s_axi_arburst(s2_arburst), .s_axi_arvalid(s2_arvalid), .s_axi_arready(s2_arready),
+        .s_axi_rid         (s2_rid), .s_axi_rdata(s2_rdata), .s_axi_rresp(s2_rresp), .s_axi_rlast(s2_rlast), .s_axi_rvalid(s2_rvalid), .s_axi_rready(s2_rready),
+        .psram_init_done   (axi_init_done),
+        .psram_cal_pass_raw(cal_pass_w),
+        .psram_dbg_info_raw(dbg_info),
+        .uart_rx           (uart_rx),
+        .uart_tx           (uart_tx),
+        .led               (soc_led),
+        .sim_ctrl_wr       (),
+        .sim_ctrl_data     ()
+    );
+
+    //================== 5. 可插拔 Native CDC 桥 (100 MHz soc_clk <-> 131.25 MHz psram_clk) ==================
+    wire             use_soc;
+    wire [22:0]      cdc_wr_addr, cdc_rd_addr;
+    wire [LEN_W-1:0] cdc_wr_len,  cdc_rd_len;
+    wire [31:0]      cdc_wr_data;
+    wire             cdc_wr_valid, cdc_rd_req, cdc_rd_ready;
+    wire             core_wr_ready, core_wr_done, core_wr_err;
+    wire             core_rd_accept, core_rd_valid, core_rd_err;
+    wire [31:0]      core_rd_data;
+
+    psram_native_cdc #(
+        .DW          (32),
+        .AW          (23),
+        .BURST_BYTES (BURST_BYTES)
+    ) u_native_cdc (
+        .sys_clk     (soc_clk),
+        .sys_rst_n   (soc_rst_n),
+        .s_wr_addr   (s_wr_addr), .s_wr_len(s_wr_len), .s_wr_data(s_wr_data),
+        .s_wr_valid  (s_wr_valid), .s_wr_ready(s_wr_ready), .s_wr_done(s_wr_done), .s_wr_err(s_wr_err),
+        .s_rd_addr   (s_rd_addr), .s_rd_len(s_rd_len), .s_rd_req(s_rd_req), .s_rd_accept(s_rd_accept),
+        .s_rd_data   (s_rd_data), .s_rd_valid(s_rd_valid), .s_rd_ready(s_rd_ready), .s_rd_err(s_rd_err),
+        .s_init_done (axi_init_done),
+        .ram_clk     (psram_clk),
+        .ram_rst_n   (psram_rst_n),
+        .m_wr_addr   (cdc_wr_addr), .m_wr_len(cdc_wr_len), .m_wr_data(cdc_wr_data),
+        .m_wr_valid  (cdc_wr_valid), .m_wr_ready(core_wr_ready && use_soc),
+        .m_wr_done   (core_wr_done && use_soc), .m_wr_err(core_wr_err),
+        .m_rd_addr   (cdc_rd_addr), .m_rd_len(cdc_rd_len), .m_rd_req(cdc_rd_req),
+        .m_rd_accept (core_rd_accept && use_soc), .m_rd_data(core_rd_data),
+        .m_rd_valid  (core_rd_valid && use_soc), .m_rd_ready(cdc_rd_ready), .m_rd_err(core_rd_err),
+        .m_init_done (use_soc)
+    );
+
+    //================== 6. 131.25 MHz 黄金 PSRAM Core + DDR PHY + 上电动态调相/自测 ==================
+    wire        txn_req, txn_wr, txn_gnt, txn_done, txn_err, txn_qcmd, qpi_mode;
+    wire [7:0]  txn_cmd, wbyte, rbyte;
+    wire [23:0] txn_addr;
+    wire [15:0] txn_len;
+    wire        wbyte_valid, wbyte_ready, rbyte_valid, rbyte_ready;
+    wire        init_done, core_cal_pass, wr_full_core;
+
+    wire [22:0]      wr_addr, rd_addr;
+    wire [LEN_W-1:0] wr_len,  rd_len;
+    wire [31:0]      wr_data;
+    wire             wr_valid, rd_req, rd_ready;
+
+    reg  [22:0]      st_wr_addr, st_rd_addr;
+    reg  [LEN_W-1:0] st_wr_len,  st_rd_len;
+    reg  [31:0]      st_wr_data;
+    reg              st_wr_valid, st_rd_req, st_rd_ready;
+
+    psram_ctrl_core #(
+        .DW              (32),
+        .AW              (23),
+        .BURST_BYTES     (BURST_BYTES),
+        .CLK_FREQ_MHZ    (PSRAM_CLK_MHZ),
+        .CLK_FREQ_HZ     (PSRAM_CLK_HZ),
+        .INIT_US         (INIT_US),
+        .EN_ACCEPT_ORDER (1)
+    ) u_core (
+        .clk(psram_clk), .rst_n(psram_rst_n),
+        .wr_addr(wr_addr), .wr_len(wr_len), .wr_data(wr_data), .wr_valid(wr_valid), .wr_ready(core_wr_ready),
+        .rd_addr(rd_addr), .rd_len(rd_len), .rd_req(rd_req), .rd_accept(core_rd_accept),
+        .rd_data(core_rd_data), .rd_valid(core_rd_valid), .rd_ready(rd_ready),
+        .init_done(init_done), .cal_pass(core_cal_pass), .dbg_info(dbg_info),
+        .wr_full(wr_full_core), .rd_busy(),
+        .wr_done(core_wr_done), .wr_err(core_wr_err), .rd_err(core_rd_err),
+        .o_txn_req(txn_req), .o_txn_wr(txn_wr), .o_txn_cmd(txn_cmd),
+        .o_txn_addr(txn_addr), .o_txn_len(txn_len),
+        .i_txn_gnt(txn_gnt), .i_txn_done(txn_done), .i_txn_err(txn_err),
+        .o_txn_qcmd(txn_qcmd),
+        .o_wbyte(wbyte), .o_wbyte_valid(wbyte_valid), .i_wbyte_ready(wbyte_ready),
+        .i_rbyte(rbyte), .i_rbyte_valid(rbyte_valid), .o_rbyte_ready(rbyte_ready),
+        .o_qpi_mode(qpi_mode)
+    );
+
+    psram_phy_ddr #(
+        .CLK_FREQ_MHZ (PSRAM_CLK_MHZ),
+        .CLK_FREQ_HZ  (PSRAM_CLK_HZ),
+        .TCEM_US      (TCEM_US),
+        .TCPH_NS      (TCPH_NS),
+        .TCHD_NS      (TCHD_NS),
+        .PAGE_BYTES   (PAGE_BYTES)
+    ) u_phy (
+        .clk(psram_clk), .rx_clk(psram_rx_clk), .rst_n(psram_rst_n),
+        .txn_req(txn_req), .txn_gnt(txn_gnt), .txn_wr(txn_wr), .txn_cmd(txn_cmd),
+        .txn_addr(txn_addr), .txn_len(txn_len), .txn_done(txn_done), .txn_err(txn_err),
+        .txn_qcmd(txn_qcmd), .qpi_mode(qpi_mode),
+        .wbyte(wbyte), .wbyte_valid(wbyte_valid), .wbyte_ready(wbyte_ready),
+        .rbyte(rbyte), .rbyte_valid(rbyte_valid), .rbyte_ready(rbyte_ready),
+        .csn(psram_csn), .sclk(psram_sclk), .io(psram_io)
+    );
+
+    localparam integer NBURST     = 8;
+    localparam integer CAL_NBURST = 4;
+    localparam integer CAL_PTS    = 56;
+    localparam [4:0] B_IDLE=5'd0, B_CAL_WR=5'd1, B_CAL_WWAIT=5'd2, B_CAL_WDRAIN=5'd3,
+                     B_CAL_RD=5'd4, B_CAL_RWAIT=5'd5, B_CAL_CHK=5'd6, B_CAL_STEP=5'd7,
+                     B_CAL_PSWAIT=5'd8, B_CAL_SCAN=5'd9, B_CAL_APPLY=5'd10, B_CAL_APWAIT=5'd11,
+                     B_CAL_VFY_RD=5'd12, B_CAL_VFY_RW=5'd13, B_CAL_VFY_CK=5'd14,
+                     B_ST_WR=5'd15, B_ST_WWAIT=5'd16, B_ST_RD=5'd17, B_ST_RWAIT=5'd18,
+                     B_ST_CHK=5'd19, B_DONE=5'd20, B_FAIL=5'd21;
+
+    wire boot_fail;
+
+    generate
+        if ((USE_DYN_CAL != 0) || (ENABLE_SELFTEST != 0)) begin : g_boot_fsm
+            reg [4:0]  bst;
+            reg [2:0]  burst_r, beat_r;
+            reg [5:0]  cal_pt;
+            reg [55:0] cal_pass_map;
+            reg        cal_pt_ok;
+            reg [9:0]  ps_rem;
+            reg [6:0]  scan_i;
+            reg [5:0]  cur_len, cur_start, best_len, best_start, center_pt;
+            reg        cal_pass_r;
+            reg        use_soc_r;
+
+            assign cal_pass_w = cal_pass_r;
+            assign use_soc    = use_soc_r;
+            assign boot_fail  = (bst == B_FAIL);
+
+            assign wr_addr  = use_soc ? cdc_wr_addr  : st_wr_addr;
+            assign wr_len   = use_soc ? cdc_wr_len   : st_wr_len;
+            assign wr_data  = use_soc ? cdc_wr_data  : st_wr_data;
+            assign wr_valid = use_soc ? cdc_wr_valid : st_wr_valid;
+            assign rd_addr  = use_soc ? cdc_rd_addr  : st_rd_addr;
+            assign rd_len   = use_soc ? cdc_rd_len   : st_rd_len;
+            assign rd_req   = use_soc ? cdc_rd_req   : st_rd_req;
+            assign rd_ready = use_soc ? cdc_rd_ready : st_rd_ready;
+
+            function [31:0] exp_word(input [7:0] seed, input [2:0] b);
+                reg [7:0] s;
+                begin
+                    s = seed + {5'd0, b};
+                    exp_word = {s, ~s, s, ~s};
+                end
+            endfunction
+
+            function [31:0] cal_word(input [2:0] br, input [2:0] bt);
+                reg [7:0] t;
+                begin
+                    t = {br[1:0], bt, 3'b101};
+                    case (bt)
+                        3'd0: cal_word = 32'h55AA_33CC ^ {4{t}};
+                        3'd1: cal_word = 32'hAA55_CC33 ^ {4{t}};
+                        3'd2: cal_word = 32'h00FF_0F0F ^ {t, ~t, t, ~t};
+                        3'd3: cal_word = 32'hFF00_F0F0 ^ {~t, t, ~t, t};
+                        3'd4: cal_word = 32'hA55A_5AA5;
+                        3'd5: cal_word = 32'h5AA5_A55A;
+                        3'd6: cal_word = 32'h0123_4567 ^ {4{br, 5'h15}};
+                        default: cal_word = 32'hFEDC_BA98 ^ {4{br, 5'h0A}};
+                    endcase
+                end
+            endfunction
+
+            wire [7:0] seed_i   = 8'hA0 + {5'd0, burst_r};
+            wire [5:0] scan_idx = (scan_i >= 7'd56) ? (scan_i - 7'd56) : scan_i[5:0];
+            wire [6:0] ctr_raw  = {1'b0, best_start} + {2'b00, best_len[5:1]};
+            wire [5:0] ctr_mod  = (ctr_raw >= 7'd56) ? (ctr_raw - 7'd56) : ctr_raw[5:0];
+
+            always @(posedge psram_clk or negedge psram_rst_n) begin
+                if (!psram_rst_n) begin
+                    bst <= B_IDLE; burst_r <= 3'd0; beat_r <= 3'd0;
+                    st_wr_addr <= 23'd0; st_rd_addr <= 23'd0;
+                    st_wr_len <= 32; st_rd_len <= 32;
+                    st_wr_valid <= 1'b0; st_wr_data <= 32'd0;
+                    st_rd_req <= 1'b0; st_rd_ready <= 1'b0;
+                    ps_en_r <= 1'b0; ps_incdec_r <= 1'b1;
+                    cal_pt <= 6'd0; cal_pass_map <= 56'd0; cal_pt_ok <= 1'b1;
+                    ps_rem <= 10'd0; scan_i <= 7'd0;
+                    cur_len <= 6'd0; cur_start <= 6'd0;
+                    best_len <= 6'd0; best_start <= 6'd0; center_pt <= 6'd0;
+                    cal_pass_r <= (USE_DYN_CAL == 0);
+                    use_soc_r  <= 1'b0;
+                end else begin
+                    ps_en_r <= 1'b0;
+                    case (bst)
+                        B_IDLE: if (init_done) begin
+                            burst_r <= 3'd0;
+                            if (USE_DYN_CAL != 0)          bst <= B_CAL_WR;
+                            else if (ENABLE_SELFTEST != 0) bst <= B_ST_WR;
+                            else begin bst <= B_DONE; use_soc_r <= 1'b1; end
+                        end
+                        B_CAL_WR: begin
+                            st_wr_addr <= RESV_CAL_BASE + {15'd0, burst_r, 5'd0};
+                            st_wr_len <= 32; st_wr_valid <= 1'b1;
+                            st_wr_data <= cal_word(burst_r, 3'd0);
+                            beat_r <= 3'd0; bst <= B_CAL_WWAIT;
+                        end
+                        B_CAL_WWAIT: if (core_wr_ready) begin
+                            if (beat_r == 3'd7) begin
+                                st_wr_valid <= 1'b0;
+                                if (burst_r == CAL_NBURST - 1) begin burst_r <= 3'd0; bst <= B_CAL_WDRAIN; end
+                                else begin burst_r <= burst_r + 3'd1; bst <= B_CAL_WR; end
+                            end else begin
+                                beat_r <= beat_r + 3'd1;
+                                st_wr_data <= cal_word(burst_r, beat_r + 3'd1);
+                            end
+                        end
+                        B_CAL_WDRAIN: if (!wr_full_core) begin
+                            cal_pt <= 6'd0; cal_pass_map <= 56'd0; cal_pt_ok <= 1'b1;
+                            burst_r <= 3'd0; bst <= B_CAL_RD;
+                        end
+                        B_CAL_RD: begin
+                            st_rd_addr <= RESV_CAL_BASE + {15'd0, burst_r, 5'd0};
+                            st_rd_len <= 32; st_rd_req <= 1'b1; st_rd_ready <= 1'b1;
+                            beat_r <= 3'd0; bst <= B_CAL_RWAIT;
+                        end
+                        B_CAL_RWAIT: if (core_rd_accept) begin st_rd_req <= 1'b0; bst <= B_CAL_CHK; end
+                        B_CAL_CHK: if (core_rd_valid) begin
+                            if (core_rd_data !== cal_word(burst_r, beat_r)) cal_pt_ok <= 1'b0;
+                            if (beat_r == 3'd7) begin
+                                if (burst_r == CAL_NBURST - 1) begin
+                                    st_rd_ready <= 1'b0;
+                                    cal_pass_map[cal_pt] <= cal_pt_ok && (core_rd_data === cal_word(burst_r, beat_r));
+                                    ps_rem <= MMCM_DIV_F[9:0];
+                                    bst <= B_CAL_STEP;
+                                end else begin burst_r <= burst_r + 3'd1; bst <= B_CAL_RD; end
+                            end else beat_r <= beat_r + 3'd1;
+                        end
+                        B_CAL_STEP: begin
+                            if (ps_rem != 10'd0) begin
+                                ps_en_r <= 1'b1; ps_incdec_r <= 1'b1; ps_rem <= ps_rem - 10'd1; bst <= B_CAL_PSWAIT;
+                            end else if (cal_pt == CAL_PTS - 1) begin
+                                scan_i <= 7'd0; cur_len <= 6'd0; cur_start <= 6'd0;
+                                best_len <= 6'd0; best_start <= 6'd0; bst <= B_CAL_SCAN;
+                            end else begin
+                                cal_pt <= cal_pt + 6'd1; cal_pt_ok <= 1'b1; burst_r <= 3'd0; bst <= B_CAL_RD;
+                            end
+                        end
+                        B_CAL_PSWAIT: if (ps_done) bst <= B_CAL_STEP;
+                        B_CAL_SCAN: begin
+                            if (cal_pass_map[scan_idx]) begin
+                                if (cur_len == 6'd0) begin
+                                    cur_start <= scan_idx; cur_len <= 6'd1;
+                                    if (6'd1 > best_len) begin best_len <= 6'd1; best_start <= scan_idx; end
+                                end else if (cur_len < 6'd56) begin
+                                    cur_len <= cur_len + 6'd1;
+                                    if ((cur_len + 6'd1) > best_len) begin best_len <= cur_len + 6'd1; best_start <= cur_start; end
+                                end
+                            end else cur_len <= 6'd0;
+                            if (scan_i == 7'd111) bst <= B_CAL_APPLY;
+                            else                  scan_i <= scan_i + 7'd1;
+                        end
+                        B_CAL_APPLY: begin
+                            if (best_len < 6'd4) begin
+                                cal_pass_r <= 1'b0; bst <= B_FAIL;
+                            end else if (ps_rem == 10'd0 && center_pt == 6'd0 && ctr_mod != 6'd0) begin
+                                center_pt <= ctr_mod; ps_rem <= ctr_mod * MMCM_DIV_F[9:0];
+                            end else if (ps_rem != 10'd0) begin
+                                ps_en_r <= 1'b1; ps_incdec_r <= 1'b1; ps_rem <= ps_rem - 10'd1; bst <= B_CAL_APWAIT;
+                            end else begin
+                                burst_r <= 3'd0; cal_pt_ok <= 1'b1; bst <= B_CAL_VFY_RD;
+                            end
+                        end
+                        B_CAL_APWAIT: if (ps_done) bst <= B_CAL_APPLY;
+                        B_CAL_VFY_RD: begin
+                            st_rd_addr <= RESV_CAL_BASE + {15'd0, burst_r, 5'd0};
+                            st_rd_len <= 32; st_rd_req <= 1'b1; st_rd_ready <= 1'b1;
+                            beat_r <= 3'd0; bst <= B_CAL_VFY_RW;
+                        end
+                        B_CAL_VFY_RW: if (core_rd_accept) begin st_rd_req <= 1'b0; bst <= B_CAL_VFY_CK; end
+                        B_CAL_VFY_CK: if (core_rd_valid) begin
+                            if (core_rd_data !== cal_word(burst_r, beat_r)) begin
+                                st_rd_ready <= 1'b0; cal_pass_r <= 1'b0; bst <= B_FAIL;
+                            end else if (beat_r == 3'd7) begin
+                                if (burst_r == CAL_NBURST - 1) begin
+                                    st_rd_ready <= 1'b0; cal_pass_r <= 1'b1;
+                                    burst_r <= 3'd0;
+                                    if (ENABLE_SELFTEST != 0) bst <= B_ST_WR;
+                                    else begin bst <= B_DONE; use_soc_r <= 1'b1; end
+                                end else begin burst_r <= burst_r + 3'd1; bst <= B_CAL_VFY_RD; end
+                            end else beat_r <= beat_r + 3'd1;
+                        end
+                        B_ST_WR: begin
+                            st_wr_addr <= RESV_ST_BASE + {15'd0, burst_r, 5'd0};
+                            st_wr_len <= 32; st_wr_valid <= 1'b1;
+                            st_wr_data <= exp_word(seed_i, 3'd0);
+                            beat_r <= 3'd0; bst <= B_ST_WWAIT;
+                        end
+                        B_ST_WWAIT: if (core_wr_ready) begin
+                            if (beat_r == 3'd7) begin
+                                st_wr_valid <= 1'b0;
+                                if (burst_r == NBURST - 1) begin burst_r <= 3'd0; bst <= B_ST_RD; end
+                                else begin burst_r <= burst_r + 3'd1; bst <= B_ST_WR; end
+                            end else begin
+                                beat_r <= beat_r + 3'd1;
+                                st_wr_data <= exp_word(seed_i, beat_r + 3'd1);
+                            end
+                        end
+                        B_ST_RD: begin
+                            st_rd_addr <= RESV_ST_BASE + {15'd0, burst_r, 5'd0};
+                            st_rd_len <= 32; st_rd_req <= 1'b1; st_rd_ready <= 1'b1;
+                            beat_r <= 3'd0; bst <= B_ST_RWAIT;
+                        end
+                        B_ST_RWAIT: if (core_rd_accept) begin st_rd_req <= 1'b0; bst <= B_ST_CHK; end
+                        B_ST_CHK: if (core_rd_valid) begin
+                            if (core_rd_data !== exp_word(seed_i, beat_r)) begin
+                                st_rd_ready <= 1'b0; bst <= B_FAIL;
+                            end else if (beat_r == 3'd7) begin
+                                if (burst_r == NBURST - 1) begin st_rd_ready <= 1'b0; bst <= B_DONE; use_soc_r <= 1'b1; end
+                                else begin burst_r <= burst_r + 3'd1; bst <= B_ST_RD; end
+                            end else beat_r <= beat_r + 3'd1;
+                        end
+                        B_DONE:  begin bst <= B_DONE; use_soc_r <= 1'b1; end
+                        B_FAIL:  bst <= B_FAIL;
+                        default: bst <= B_IDLE;
+                    endcase
+                end
+            end
+        end else begin : g_no_boot_fsm
+            always @* begin ps_en_r = 1'b0; ps_incdec_r = 1'b0; end
+            assign cal_pass_w = core_cal_pass;
+            assign use_soc    = init_done;
+            assign boot_fail  = 1'b0;
+            assign wr_addr = cdc_wr_addr; assign wr_len = cdc_wr_len;
+            assign wr_data = cdc_wr_data; assign wr_valid = cdc_wr_valid;
+            assign rd_addr = cdc_rd_addr; assign rd_len = cdc_rd_len;
+            assign rd_req  = cdc_rd_req;  assign rd_ready = cdc_rd_ready;
+        end
+    endgenerate
+
+    //================== 7. LED 状态输出（boot_fail 同步至 soc_clk）==================
+    (* ASYNC_REG = "TRUE" *) reg boot_fail_s1, boot_fail_s2;
+    reg [24:0] hb_cnt;
+    always @(posedge soc_clk or negedge soc_rst_n) begin
+        if (!soc_rst_n) begin
+            boot_fail_s1 <= 1'b0;
+            boot_fail_s2 <= 1'b0;
+            hb_cnt       <= 25'd0;
+        end else begin
+            boot_fail_s1 <= boot_fail;
+            boot_fail_s2 <= boot_fail_s1;
+            hb_cnt       <= hb_cnt + 25'd1;
+        end
+    end
+
+    // led[0]: SoC 跑通后心跳闪烁（若软件置位 soc_led[0] 则常亮+心跳混合）；led[1]: 校准失败或软件报错
+    assign led[0] = soc_led[0] ? hb_cnt[24] : (axi_init_done & hb_cnt[22]);
+    assign led[1] = boot_fail_s2 || soc_led[1];
+
+endmodule
+
+`default_nettype wire
