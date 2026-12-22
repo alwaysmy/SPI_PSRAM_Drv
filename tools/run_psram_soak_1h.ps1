@@ -29,7 +29,8 @@ $shortSum = 0
 $status = 'PASS'
 $failDetail = ''
 
-$header = "=== PSRAM 1H Soak Started: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | Duration=${DurationSec}s | BatchRounds=$BatchRounds | Sizes=$Sizes | Match=$Match ==="
+$durLabel = "$([math]::Round($DurationSec / 3600.0, 2))H"
+$header = "=== PSRAM $durLabel Soak Started: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | Duration=${DurationSec}s | BatchRounds=$BatchRounds | Sizes=$Sizes | Match=$Match ==="
 $header | Tee-Object -FilePath $logPath
 
 while ($sw.Elapsed.TotalSeconds -lt $DurationSec) {
@@ -58,7 +59,8 @@ while ($sw.Elapsed.TotalSeconds -lt $DurationSec) {
         }
     }
 
-    if ($rc -ne 0 -or ($out -notmatch 'ALL PASS') -or ($warnLines.Count -gt 0)) {
+    $outText = ($out | Out-String)
+    if ($rc -ne 0 -or ($outText -notmatch 'ALL PASS') -or ($warnLines.Count -gt 0)) {
         $status = 'FAIL'
         $failDetail = "Batch #$batch rc=$rc warns=$($warnLines.Count)"
         ("[$(Get-Date -Format 'HH:mm:ss')] FAIL $failDetail") | Tee-Object -FilePath $logPath -Append
@@ -88,7 +90,7 @@ if (-not $NoPopup) {
     try {
         Add-Type -AssemblyName System.Windows.Forms
         $icon = if ($status -eq 'PASS') { [System.Windows.Forms.MessageBoxIcon]::Information } else { [System.Windows.Forms.MessageBoxIcon]::Error }
-        [System.Windows.Forms.MessageBox]::Show($summary, "PSRAM 1H Soak $status", [System.Windows.Forms.MessageBoxButtons]::OK, $icon) | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($summary, "PSRAM $durLabel Soak $status", [System.Windows.Forms.MessageBoxButtons]::OK, $icon) | Out-Null
     } catch {}
 }
 
