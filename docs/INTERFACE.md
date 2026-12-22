@@ -1,6 +1,6 @@
-# SPI/QSPI PSRAM + USB3 (`dide_usb3_ip`) 接口文档
+# SPI/QSPI PSRAM + USB3 (`dide_usb3_ip`) 接口文档（v2.2）
 
-本文档定义 `SPI_PSRAM_Drv`（Artix-7 GTP + `dide_usb3_ip` 分支）的完整硬件引脚、USB3 端点与控制协议、调试寄存器映射、内部 RTL 桥接/PHY 接口契约以及原生 WinUSB 主机工具命令行接口，适用于 **`compact_62m5`**（125 MHz 单时钟域 / 62.5 MHz SCLK）与 **`fast_80m`**（125 MHz USB3 + 160 MHz PSRAM / 80 MHz SCLK）两套发布版。
+本文档定义 `SPI_PSRAM_Drv`（Artix-7 GTP + `dide_usb3_ip` 测试架）的完整硬件引脚、USB3 端点与控制协议、调试寄存器映射、内部 RTL 桥接/PHY 接口契约以及原生 WinUSB 主机工具命令行接口，覆盖 **`compact_62m5`**（62.5 MHz 单域）、**`fast_80m` / `fast_100m`**（2× PHY）与默认高速旗舰 **`fast_131m_b256`**（131.25 MHz 1× DDR-SCLK PHY + 56 点动态调相 + 2-slot 256 B）。
 
 ---
 
@@ -11,21 +11,24 @@
 | 发布版 | 顶层模块 | 源码路径 | USB3 时钟 | PSRAM 域时钟 | SCLK 频率 | 额外 MMCM |
 | :--- | :--- | :--- | :---: | :---: | :---: | :---: |
 | **`compact_62m5`** | `psram_usb3ip_top` | `rtl/intf/psram_usb3ip_top.v` | 125 MHz (`usb_clk`) | 125 MHz (`usb_clk`) | 62.5 MHz | 0 |
-| **`fast_80m`** | `psram_usb3ip_fast80_top` | `rtl/intf/psram_usb3ip_fast80_top.v` | 125 MHz (`usb_clk`) | 160 MHz (`psram_clk`) | 80.0 MHz | 1 (`MMCME2_ADV`) |
+| **`fast_80m` / `fast_100m`** | `psram_usb3ip_fast80_top` | `rtl/intf/psram_usb3ip_fast80_top.v` | 125 MHz (`usb_clk`) | 160 / 200 MHz | 80 / 100 MHz | 1 (`MMCME2_ADV`) |
+| **`fast_131m_b256`（默认）** | `psram_usb3ip_fast80_top` | `rtl/intf/psram_usb3ip_fast80_top.v` | 125 MHz (`usb_clk`) | **131.25 MHz** | **131.25 MHz (1× DDR)** | 1 (`MMCME2_ADV`, 含 56 点细相移) |
 
-### 1.2 顶层可配置参数（编译期，保守物料默认值）
+### 1.2 顶层可配置参数（编译期，`fast_131m_b256` 默认值）
 
 | 参数名 | 默认值 | 单位 | 说明 |
 | :--- | :---: | :---: | :--- |
-| `INIT_US` | `150` | us | APS6404L / 兼容 PSRAM 上电等待时间（`>= 150 us`） |
-| `FORCE_SLOW` | `0` | - | `0`: 全速 QPI 模式（`SCLK = F_psram / 2`）；`1`: 降频调试模式 |
-| `BURST_BYTES` | `64` | Byte | `psram_usb_bridge` 单次传输突发字节数（须为 2 的幂次字长，推荐 32 / 64 / 128 B；主机传输长度须按 `BURST_BYTES` 对齐） |
-| `TCEM_US` | `3` | us | 单次 CS# 拉低最大时间 `tCEM` 硬件切分预算（保守默认 3 us，兼容宽温/多源物料，APS6404L 商业级 8 us / 工业级 3~4 us） |
-| `TCPH_NS` | `50` | ns | 两次 CS# 之间的最小高电平恢复时间 `tCPH`（保守默认 50 ns，APS6404L 最小 18 ns） |
-| `TCHD_NS` | `20` | ns | CS# 拉高前最后一个 SCLK 沿后的保持时间 `tCHD`（保守默认 20 ns） |
-| `PAGE_BYTES` | `1024` | Byte | PSRAM 页边界自动切分粒度（1 KB，支持跨页地址自动拆分为多段 CS# 事务） |
-| `ENABLE_SELFTEST` | `1` | - | `1`: 上电执行 256B 自检通过后交桥；`0`: 跳过自检直连桥路（省去自检状态机与双主 mux） |
-| `ENABLE_DEBUG_STATS` | `1` | - | `1`: 使能 `0x40..0x57` 吞吐/背压统计计数器；`0`: 关闭统计计数（保留 `0x00..0x31` 基础状态与排空寄存器） |
+| `INIT_US` | `150` | us | ESP-PSRAM64H / APS6404L 上电等待时间（`>= 150 us`） |
+| `FORCE_SLOW` | `0` | - | `0`: 全速 QPI 模式；`1`: 降频调试模式 |
+| `BURST_BYTES` | `256`（`compact` 为 `64`） | Byte | `psram_usb_bridge` 与 Core 单次突发字节数（推荐 64 / 256 B；主机传输长度须对齐） |
+| `TCEM_US` | `5`（`compact` 为 `3`） | us | 单次 CS# 拉低最大时间 `tCEM` 硬件切分预算（256 B 单段 4.05 us ≤ 8 us 规格，留近 2× 温度余量） |
+| `TCPH_NS` | `50` | ns | 两次 CS# 之间的最小高电平恢复时间 `tCPH`（保守默认 50 ns，规格最小 18 ns） |
+| `TCHD_NS` | `20` | ns | CS# 拉高前最后一个 SCLK 沿后的保持时间 `tCHD` |
+| `PAGE_BYTES` | `1024` | Byte | PSRAM 页边界自动切分粒度（1 KB，硬件透明跨页拆段） |
+| `USER_ADDR_LIMIT` | `23'h7FFC00` | Byte | 保留顶部 1 KB `[0x7FFC00, 0x800000)` 专供上电调相与自测；USB3 桥按 `0x7FFC00` 回绕 |
+| `USE_DYN_CAL` | `1` | - | `1`: 上电扫描 MMCM 56 点细相移（360°）并锁定眼图中心；`0`: 使用静态相移 |
+| `ENABLE_SELFTEST` | `1` | - | `1`: 上电在保留区执行 256B 自检通过后交桥；`0`: 跳过自检直连桥路 |
+| `ENABLE_DEBUG_STATS` | `1` | - | `1`: 使能 `0x40..0x57` 吞吐/背压统计计数器；`0`: 关闭统计计数 |
 
 ### 1.3 FPGA 顶层引脚映射（目标器件：`xc7a35tcsg325-2`）
 
@@ -94,8 +97,12 @@
 | `0x04` | `PSRAM_ID0` | `[7:0]` | PSRAM Read-ID 第 0 字节（APS6404L 为 `0x0D`） |
 | `0x05` | `PSRAM_ID1` | `[7:0]` | PSRAM Read-ID 第 1 字节（APS6404L 为 `0x5D`） |
 | `0x06` | `USB_DBG_STAT` | `[7:0]` | `usb3_device.debug_status` 实时状态 |
-| `0x07` | `BURST_BYTES` | `[7:0]` | 当前综合的桥路突发长度（默认 `64` = `0x40`） |
-| `0x08` | `PSRAM_CLK_MHZ` | `[7:0]` | PSRAM 域工作时钟 MHz：`125` (`0x7D`, `compact_62m5`) 或 `160` (`0xA0`, `fast_80m`) |
+| `0x07` | `BURST_BYTES_LO` | `[7:0]` | 当前综合的桥路突发长度低 8 位（256 B 时为 `0x00`，与 `0x0C` 拼接） |
+| `0x08` | `PSRAM_CLK_MHZ` | `[7:0]` | PSRAM 域工作时钟 MHz：`125` (`compact_62m5`)、`160` (`fast_80m`) 或 `131` (`fast_131m_b256`) |
+| `0x09` | `CAL_WIN` | `[7:0]` | 上电 56 点动态调相测得的有效采样眼宽点数（`fast_131m_b256` 去飞线实测 `33/56 = 212.1°`） |
+| `0x0A` | `CAL_CTR` | `[7:0]` | 上电动态调相锁定的眼图中心相移步数（去飞线实测 `ctr = 5`） |
+| `0x0B` | `CAL_STAT` | `[7:0]` | 调相状态机位掩码（`0x0F` = 校准完成且锁定通过） |
+| `0x0C` | `BURST_BYTES_HI` | `[7:0]` | 当前综合的桥路突发长度高 8 位（256 B 时为 `0x01`） |
 | `0x10..0x12` | `WPTR[23:0]` | LSB→MSB | 写桥当前字节地址指针（`0x13` 固定 `0x00`） |
 | `0x14` | `WOCC` / `WOCC_NZ` | `[5:0]` / `[0]` | `compact_62m5`：写桥 `wfifo` 已用 32-bit 字数；`fast_80m`：`bit0` 非零表示 `u_wr_fifo` 或桥写缓冲尚未排空 |
 | `0x15` | `WR_FLAGS` | `[2:0]` | `{pushing, wrestart, wr_busy}` |

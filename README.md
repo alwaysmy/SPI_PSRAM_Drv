@@ -4,6 +4,53 @@
 
 在带厘米级逻辑分析仪飞线的 ESP-PSRAM64H（8 MiB，3.3V）实板上，通过开源 USB 3.0 Gen1（`dide_usb3_ip`）测试架全片回读校验（192 MiB 写 + 192 MiB 读，16/16 零误码），实测持续吞吐达到 **WR 62.22–62.38 MB/s / RD 61.45–61.74 MB/s**（PSRAM Core + PHY 仅占 **1,018 LUT / 443 FF / 0 BRAM**）。
 
+## 系统架构（v2.2）
+
+```mermaid
+flowchart TB
+    subgraph USER["用户接入层（核心 IP 任选其一，或接 USB3 测试架）"]
+        direction LR
+        NAT["psram_native_wrap<br/>Native 32-bit 流式封装"]
+        AXI["psram_axi4_wrap<br/>AXI4 从机: INCR + WRAP 2/4/8/16<br/>窄传输对齐 + 保守 B + RAW/WAR 屏障"]
+        subgraph BENCH["USB3 实板测试架（非独立 IP 本体）"]
+            direction TB
+            USB["dide_usb3_ip<br/>Artix-7 GTP 5Gbps, 125 MHz"]
+            CDC["双 Gray 码 async_fifo<br/>u_wr_fifo / u_rd_fifo: 128x32b"]
+            BRG["psram_usb_bridge<br/>2-in-flight 读预取 + 256B LUTRAM 桥"]
+            USB --> CDC --> BRG
+        end
+    end
+
+    subgraph CAL["顶层时钟与上电校准（psram_usb3ip_fast80_top）"]
+        direction LR
+        MMCM["MMCME2_ADV<br/>50MHz -> 131.25MHz psram_clk<br/>+ 动态细相移 psram_rx_clk"]
+        CALFSM["56 点 360° 动态调相 + 自测 FSM<br/>仅访问保留区 0x7FFC00..0x7FFFFF"]
+        CALFSM -- "PSEN / PSINCDEC" --> MMCM
+    end
+
+    subgraph CORE["PSRAM 核心控制层（psram_clk 131.25 MHz）"]
+        CC["psram_ctrl_core<br/>上电初始化: 150us -> 66/99 -> 9F ID -> 35 QPI<br/>2-slot Ping-Pong 缓冲 (2W+2R LUTRAM)<br/>跨槽 2-bit RAW/WAR 保序 + 读写轮转仲裁"]
+    end
+
+    subgraph PHY["高速物理层（二选一，事务接口兼容）"]
+        direction LR
+        DDR["psram_phy_ddr + qspi_io_ddr<br/>1x DDR-SCLK ODDR 中心对齐 TX<br/>自动 1KB 跨页 + tCEM=5us 切分<br/>独立 psram_rx_clk IOB 采样"]
+        STR["psram_phy_stream + qspi_io<br/>2x 逻辑时钟流式 PHY<br/>适用于 62.5 / 80 / 100 MHz"]
+    end
+
+    CHIP["ESP-PSRAM64H 8 MiB QPI<br/>CS# / SCLK / IO[3:0] (Bank 34 3.3V)"]
+
+    NAT --> CC
+    AXI --> CC
+    BRG --> CC
+    CALFSM -. "上电独占复用 -> 完成后交权" .-> CC
+    CC -- "事务级接口: o_txn_* + 字节流" --> DDR
+    CC -. "可选低速档" .-> STR
+    MMCM -. "psram_clk / psram_rx_clk" .-> DDR
+    DDR --> CHIP
+    STR -.-> CHIP
+```
+
 ## 目录分层（独立 IP 与 USB3 测试架解耦）
 
 ### 1. 可独立复用的 PSRAM Core IP
@@ -65,6 +112,8 @@ pwsh -File sim/run_modelsim.ps1
 - [x] AXI4 原生 `WRAP`（2/4/8/16 拍）、窄传输字节车道对齐、保守 B 响应与跨层 RAW/WAR 屏障
 - [x] ModelSim 8 套件一键自动化回归 + Vivado 时序/DRC 硬门禁
 - [x] **去飞线实板复测**：移除飞线后复测 `fast_131m_b256`（16/16 ALL PASS，WR 峰值 `62.38 MB/s` / RD 峰值 `61.74 MB/s`），眼宽 `cal_win` 由 `30/56 (192.9°)` 扩至 `33/56 (212.1°)`（+408 ps），中心 `ctr` 自动从 `7` 前移至 `5`（-272 ps 寄生延迟）
+- [ ] **VexRiscv 软核主存实板案例**（`RV32IMAC` / `RV32GC` + `psram_axi4_wrap` 原生 `WRAP` 实板验证与基准测试）
+- [ ] **跨 FPGA 移植接口抽离**（将 56 点动态调相 FSM 抽成独立通用 `phase_req/dir/done` 模块，便于移植至非 Xilinx 平台；不做动态变频）
 - [ ] **全 1-bit SPI 兼容模式**（非 QPI 器件/低引脚场景）：待按需排期
 - [ ] **SPI 长写 / 自动 `tCEM` 连续流式续写**：当前 256 B 分段已达 62+ MB/s，列入后续优化项
 - [x] **开源发布合规收口**：已添加根目录 [`LICENSE`](LICENSE)（`MITNC-1.0`）

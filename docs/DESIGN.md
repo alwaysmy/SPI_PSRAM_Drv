@@ -11,27 +11,51 @@
 
 ---
 
-## 2. 系统分层架构
+## 2. 系统分层架构（v2.2）
 
-```text
-Host (WinUSB C# PsramWinUsbTest.exe, RAW_IO + Async Overlapped Pipeline)
-  │  EP0 0xB2 (stream_active mask) / EP1 OUT & IN (32-bit) / EP3 OUT & EP2 IN (8-bit DBG)
-  ▼
-dide_usb3_ip (Artix-7 GTP, 125 MHz usb_clk)
-  │
-  ├─ [compact_62m5] 直连同域 125 MHz ────────────────────────────┐
-  │                                                               │
-  └─ [fast_80m / fast_100m / fast_133m] Gray 码 async_fifo ──────┤
-                                                                  ▼
-                                                 psram_usb_bridge (64B LUTRAM 突发桥)
-                                                                  │
-                                                 psram_native_wrap + psram_ctrl_core
-                                                                  │
-                                                 psram_phy_stream (2×) / psram_phy_ddr (1× DDR)
-                                                                  │
-                                                 qspi_io / qspi_io_ddr (ODDR + IOB=TRUE FF)
-                                                                  ▼
-                                                 ESP-PSRAM64H QPI PSRAM (8 MiB, 62.5 / 80 / 100 / 133.33 MHz)
+```mermaid
+flowchart TB
+    subgraph USER["用户接入层（核心 IP 任选其一，或接 USB3 测试架）"]
+        direction LR
+        NAT["psram_native_wrap<br/>Native 32-bit 流式封装"]
+        AXI["psram_axi4_wrap<br/>AXI4 从机: INCR + WRAP 2/4/8/16<br/>窄传输对齐 + 保守 B + RAW/WAR 屏障"]
+        subgraph BENCH["USB3 实板测试架（非独立 IP 本体）"]
+            direction TB
+            USB["dide_usb3_ip<br/>Artix-7 GTP 5Gbps, 125 MHz"]
+            CDC["双 Gray 码 async_fifo<br/>u_wr_fifo / u_rd_fifo: 128x32b"]
+            BRG["psram_usb_bridge<br/>2-in-flight 读预取 + 256B LUTRAM 桥"]
+            USB --> CDC --> BRG
+        end
+    end
+
+    subgraph CAL["顶层时钟与上电校准（psram_usb3ip_fast80_top）"]
+        direction LR
+        MMCM["MMCME2_ADV<br/>50MHz -> 131.25MHz psram_clk<br/>+ 动态细相移 psram_rx_clk"]
+        CALFSM["56 点 360° 动态调相 + 自测 FSM<br/>仅访问保留区 0x7FFC00..0x7FFFFF"]
+        CALFSM -- "PSEN / PSINCDEC" --> MMCM
+    end
+
+    subgraph CORE["PSRAM 核心控制层（psram_clk 131.25 MHz）"]
+        CC["psram_ctrl_core<br/>上电初始化: 150us -> 66/99 -> 9F ID -> 35 QPI<br/>2-slot Ping-Pong 缓冲 (2W+2R LUTRAM)<br/>跨槽 2-bit RAW/WAR 保序 + 读写轮转仲裁"]
+    end
+
+    subgraph PHY["高速物理层（二选一，事务接口兼容）"]
+        direction LR
+        DDR["psram_phy_ddr + qspi_io_ddr<br/>1x DDR-SCLK ODDR 中心对齐 TX<br/>自动 1KB 跨页 + tCEM=5us 切分<br/>独立 psram_rx_clk IOB 采样"]
+        STR["psram_phy_stream + qspi_io<br/>2x 逻辑时钟流式 PHY<br/>适用于 62.5 / 80 / 100 MHz"]
+    end
+
+    CHIP["ESP-PSRAM64H 8 MiB QPI<br/>CS# / SCLK / IO[3:0] (Bank 34 3.3V)"]
+
+    NAT --> CC
+    AXI --> CC
+    BRG --> CC
+    CALFSM -. "上电独占复用 -> 完成后交权" .-> CC
+    CC -- "事务级接口: o_txn_* + 字节流" --> DDR
+    CC -. "可选低速档" .-> STR
+    MMCM -. "psram_clk / psram_rx_clk" .-> DDR
+    DDR --> CHIP
+    STR -.-> CHIP
 ```
 
 ---
