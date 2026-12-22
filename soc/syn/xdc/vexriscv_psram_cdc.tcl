@@ -79,3 +79,12 @@ if {[llength $oddr_c] == 1} {
     }
     puts "INFO: Applied psram_sclk_out generated clock + ESP-PSRAM64H I/O timing constraints"
 }
+
+# 4. Xilinx BSCANE2 JTAG Debug 时钟域约束（jtag_clk <-> soc_clk 异步）
+set bscan_tck [get_pins -hier -quiet -filter {NAME =~ *u_bscan/TCK}]
+if {[llength $bscan_tck] == 1} {
+    create_clock -name jtag_tck -period 100.000 $bscan_tck
+    set clk_jtag [get_clocks -quiet jtag_tck]
+    set_clock_groups -asynchronous -group $clk_jtag -group [list $clk_soc $clk_psram]
+    puts "INFO: Applied BSCANE2 jtag_tck (10 MHz) asynchronous clock group"
+}

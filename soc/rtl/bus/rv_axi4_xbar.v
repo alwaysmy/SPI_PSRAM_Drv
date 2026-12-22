@@ -158,15 +158,20 @@ module rv_axi4_xbar #(
     assign s1_wdata = m1_wdata; assign s1_wstrb = m1_wstrb; assign s1_wlast = m1_wlast;
     assign s2_wdata = m1_wdata; assign s2_wstrb = m1_wstrb; assign s2_wlast = m1_wlast;
 
+    // S1 (L2 Cache) 支持 AW+W 同拍直通，将单字写延迟从 4 拍降至 3 拍
+    wire s1_aw_w_same = (wr_state == 2'd0) && m1_awvalid && (aw_dec == SLV_PSRAM) && s1_awready;
+
     assign s0_wvalid = (wr_state == 2'd1) && m1_wvalid && (wr_slv == SLV_ROM);
-    assign s1_wvalid = (wr_state == 2'd1) && m1_wvalid && (wr_slv == SLV_PSRAM);
+    assign s1_wvalid = (s1_aw_w_same && m1_wvalid) ||
+                       ((wr_state == 2'd1) && m1_wvalid && (wr_slv == SLV_PSRAM));
     assign s2_wvalid = (wr_state == 2'd1) && m1_wvalid && (wr_slv == SLV_MMIO);
 
-    assign m1_wready = (wr_state == 2'd1) && (
+    assign m1_wready = (s1_aw_w_same && s1_wready) ||
+                       ((wr_state == 2'd1) && (
                            (wr_slv == SLV_ROM)   ? s0_wready :
                            (wr_slv == SLV_PSRAM) ? s1_wready :
                            (wr_slv == SLV_MMIO)  ? s2_wready : 1'b1
-                       );
+                       ));
 
     assign s0_bready = (wr_state == 2'd2) && (wr_slv == SLV_ROM)   && m1_bready;
     assign s1_bready = (wr_state == 2'd2) && (wr_slv == SLV_PSRAM) && m1_bready;
@@ -194,7 +199,10 @@ module rv_axi4_xbar #(
                 2'd0: if (m1_awvalid && m1_awready) begin
                     wr_slv   <= aw_dec;
                     wr_id_r  <= m1_awid;
-                    wr_state <= 2'd1;
+                    if (s1_aw_w_same && m1_wvalid && s1_wready && m1_wlast)
+                        wr_state <= 2'd2;
+                    else
+                        wr_state <= 2'd1;
                 end
                 2'd1: if (m1_wvalid && m1_wready && m1_wlast) begin
                     wr_state <= 2'd2;

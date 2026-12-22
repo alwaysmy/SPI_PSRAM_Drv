@@ -66,6 +66,15 @@ module axi4_mmio_regs #(
     output wire                uart_tx,
     output reg  [1:0]          led,
 
+    // ---- L2 Cache 控制与性能统计（soc_clk 域）----
+    output reg                 l2_flush_req,
+    output reg                 l2_flush_inv,
+    input  wire                l2_flush_busy,
+    output reg                 l2_stat_clr,
+    input  wire [31:0]         l2_stat_hits,
+    input  wire [31:0]         l2_stat_misses,
+    input  wire [31:0]         l2_stat_wb,
+
     // ---- 仿真观测口 ----
     output reg                 sim_ctrl_wr,
     output reg  [31:0]         sim_ctrl_data
@@ -165,7 +174,11 @@ module axi4_mmio_regs #(
         input [7:0]  f_dbg_info,
         input [63:0] f_cyc,
         input [1:0]  f_led,
-        input [31:0] f_sim
+        input [31:0] f_sim,
+        input        f_l2_busy,
+        input [31:0] f_l2_hits,
+        input [31:0] f_l2_misses,
+        input [31:0] f_l2_wb
     );
         begin
             case (off)
@@ -175,6 +188,10 @@ module axi4_mmio_regs #(
                 8'h14: f_read_reg = f_cyc[31:0];
                 8'h18: f_read_reg = f_cyc[63:32];
                 8'h20: f_read_reg = {30'd0, f_led};
+                8'h34: f_read_reg = {31'd0, f_l2_busy};
+                8'h38: f_read_reg = f_l2_hits;
+                8'h3C: f_read_reg = f_l2_misses;
+                8'h40: f_read_reg = f_l2_wb;
                 8'hF0: f_read_reg = f_sim;
                 default: f_read_reg = 32'd0;
             endcase
@@ -201,10 +218,15 @@ module axi4_mmio_regs #(
             rx_valid      <= 1'b0;
             rx_ferr_r     <= 1'b0;
             led           <= 2'b00;
+            l2_flush_req  <= 1'b0;
+            l2_flush_inv  <= 1'b0;
+            l2_stat_clr   <= 1'b0;
             sim_ctrl_wr   <= 1'b0;
             sim_ctrl_data <= 32'd0;
         end else begin
-            sim_ctrl_wr <= 1'b0;
+            sim_ctrl_wr  <= 1'b0;
+            l2_flush_req <= 1'b0;
+            l2_stat_clr  <= 1'b0;
 
             // UART TX 握手管理：保持 tx_en_r 至 tx_core_busy 置起，再清零，tx_core_done 清 tx_pend
             if (tx_core_busy)
@@ -237,6 +259,14 @@ module axi4_mmio_regs #(
                         end
                     end
                     8'h20: led <= s_axi_wdata[1:0];
+                    8'h30: begin
+                        if (s_axi_wdata[0]) begin
+                            l2_flush_req <= 1'b1;
+                            l2_flush_inv <= s_axi_wdata[1];
+                        end
+                        if (s_axi_wdata[2])
+                            l2_stat_clr <= 1'b1;
+                    end
                     8'hF0: begin
                         sim_ctrl_wr   <= 1'b1;
                         sim_ctrl_data <= s_axi_wdata;
@@ -255,7 +285,8 @@ module axi4_mmio_regs #(
             if (s_axi_rvalid && s_axi_rready) begin
                 if (rd_active) begin
                     s_axi_rdata <= f_read_reg(rd_off, tx_busy_mmio, rx_valid, rx_ferr_r, rx_latch,
-                                              psram_init_done, cal_pass_s2, dbg_info_s2, cycle_cnt, led, sim_ctrl_data);
+                                              psram_init_done, cal_pass_s2, dbg_info_s2, cycle_cnt, led, sim_ctrl_data,
+                                              l2_flush_busy, l2_stat_hits, l2_stat_misses, l2_stat_wb);
                     s_axi_rlast <= (rd_rem == 8'd0);
                     if (rd_rem == 8'd0) rd_active <= 1'b0;
                     else begin
@@ -271,7 +302,8 @@ module axi4_mmio_regs #(
             if (s_axi_arvalid && s_axi_arready) begin
                 s_axi_rid    <= s_axi_arid;
                 s_axi_rdata  <= f_read_reg(s_axi_araddr[7:0], tx_busy_mmio, rx_valid, rx_ferr_r, rx_latch,
-                                           psram_init_done, cal_pass_s2, dbg_info_s2, cycle_cnt, led, sim_ctrl_data);
+                                           psram_init_done, cal_pass_s2, dbg_info_s2, cycle_cnt, led, sim_ctrl_data,
+                                           l2_flush_busy, l2_stat_hits, l2_stat_misses, l2_stat_wb);
                 s_axi_rvalid <= 1'b1;
                 s_axi_rlast  <= (s_axi_arlen == 8'd0);
                 if (s_axi_araddr[7:0] == 8'h08)

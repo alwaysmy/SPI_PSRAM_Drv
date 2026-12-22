@@ -23,6 +23,7 @@ set rtl_srcs [list \
   "$PRJ_DIR/soc/rtl/periph/simple_uart_rx.v" \
   "$PRJ_DIR/soc/rtl/periph/axi4_bootrom.v" \
   "$PRJ_DIR/soc/rtl/periph/axi4_mmio_regs.v" \
+  "$PRJ_DIR/soc/rtl/bus/axi4_l2_wb_cache.v" \
   "$PRJ_DIR/soc/rtl/bus/rv_axi4_xbar.v" \
   "$PRJ_DIR/soc/rtl/vexriscv_psram_board_top.v" \
 ]

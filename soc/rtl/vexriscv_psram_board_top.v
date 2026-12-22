@@ -160,7 +160,33 @@ module vexriscv_psram_board_top #(
     wire psram_rst_n = psram_rst_sync[4];
     wire soc_rst_n   = soc_rst_sync[4];
 
-    //================== 4. soc_clk 域：VexRiscv + Xbar + BootROM + MMIO + AXI4 前端 ==================
+    //================== 3.5 Xilinx BSCANE2 (USER4) RISC-V JTAG 调试隧道 ==================
+    wire bscan_tck, bscan_tck_bufg, bscan_tdi, bscan_tdo;
+    wire bscan_sel, bscan_capture, bscan_shift, bscan_update, bscan_reset;
+    BSCANE2 #(.JTAG_CHAIN(4)) u_bscan (
+        .CAPTURE (bscan_capture),
+        .DRCK    (),
+        .RESET   (bscan_reset),
+        .RUNTEST (),
+        .SEL     (bscan_sel),
+        .SHIFT   (bscan_shift),
+        .TCK     (bscan_tck),
+        .TDI     (bscan_tdi),
+        .TMS     (),
+        .UPDATE  (bscan_update),
+        .TDO     (bscan_tdo)
+    );
+    BUFG u_bscan_tck_bufg (.I(bscan_tck), .O(bscan_tck_bufg));
+
+    wire cpu_ndmreset;
+    reg  cpu_ndmreset_r;
+    always @(posedge soc_clk or negedge soc_rst_n) begin
+        if (!soc_rst_n) cpu_ndmreset_r <= 1'b0;
+        else            cpu_ndmreset_r <= cpu_ndmreset;
+    end
+    wire cpu_rst_n = soc_rst_n && !cpu_ndmreset_r;
+
+    //================== 4. soc_clk 域：VexRiscv + Xbar + BootROM + 64KB L2 WB Cache + MMIO ==================
     wire        ib_arvalid, ib_arready, ib_rvalid, ib_rready, ib_rlast;
     wire [31:0] ib_araddr, ib_rdata;
     wire [0:0]  ib_arid, ib_rid;
@@ -184,11 +210,22 @@ module vexriscv_psram_board_top #(
     wire [1:0]  db_arburst, db_rresp;
 
     VexRiscvPsramAxi4 u_cpu (
-        .clk               (soc_clk),
-        .resetn            (soc_rst_n),
-        .timerInterrupt    (1'b0),
-        .externalInterrupt (1'b0),
-        .softwareInterrupt (1'b0),
+        .clk                     (soc_clk),
+        .resetn                  (cpu_rst_n),
+        .debugResetn             (soc_rst_n),
+        .jtag_clk                (bscan_tck_bufg),
+        .jtagInstruction_tdi     (bscan_tdi),
+        .jtagInstruction_enable  (bscan_sel),
+        .jtagInstruction_capture (bscan_capture),
+        .jtagInstruction_shift   (bscan_shift),
+        .jtagInstruction_update  (bscan_update),
+        .jtagInstruction_reset   (bscan_reset),
+        .jtagInstruction_tdo     (bscan_tdo),
+        .ndmreset                (cpu_ndmreset),
+        .stoptime                (),
+        .timerInterrupt          (1'b0),
+        .externalInterrupt       (1'b0),
+        .softwareInterrupt       (1'b0),
         .iBusAxi_arvalid   (ib_arvalid), .iBusAxi_arready (ib_arready),
         .iBusAxi_araddr    (ib_araddr),  .iBusAxi_arid    (ib_arid),
         .iBusAxi_arregion  (),           .iBusAxi_arlen   (ib_arlen),
@@ -283,6 +320,46 @@ module vexriscv_psram_board_top #(
         .s_axi_rid(s0_rid), .s_axi_rdata(s0_rdata), .s_axi_rresp(s0_rresp), .s_axi_rlast(s0_rlast), .s_axi_rvalid(s0_rvalid), .s_axi_rready(s0_rready)
     );
 
+    // ---- 64 KB 统一写回式 L2 Cache (位于 Xbar S1 与 psram_axi4_to_native 之间) ----
+    wire [3:0]  l2_awid, l2_bid, l2_arid, l2_rid;
+    wire [22:0] l2_awaddr, l2_araddr;
+    wire [31:0] l2_wdata, l2_rdata;
+    wire [7:0]  l2_awlen, l2_arlen;
+    wire [2:0]  l2_awsize, l2_arsize;
+    wire [1:0]  l2_awburst, l2_bresp, l2_arburst, l2_rresp;
+    wire [3:0]  l2_wstrb;
+    wire        l2_awvalid, l2_awready, l2_wvalid, l2_wready, l2_wlast, l2_bvalid, l2_bready;
+    wire        l2_arvalid, l2_arready, l2_rvalid, l2_rready, l2_rlast;
+    wire        l2_flush_req, l2_flush_inv, l2_flush_busy, l2_stat_clr;
+    wire [31:0] l2_stat_hits, l2_stat_misses, l2_stat_wb;
+
+    axi4_l2_wb_cache #(
+        .ADDR_WIDTH      (23),
+        .ID_WIDTH        (4),
+        .SET_BITS        (10),
+        .USER_ADDR_LIMIT (USER_ADDR_LIMIT)
+    ) u_l2_cache (
+        .clk           (soc_clk),
+        .rst_n         (soc_rst_n),
+        .s_axi_awid    (s1_awid), .s_axi_awaddr(s1_awaddr[22:0]), .s_axi_awlen(s1_awlen), .s_axi_awsize(s1_awsize), .s_axi_awburst(s1_awburst), .s_axi_awvalid(s1_awvalid), .s_axi_awready(s1_awready),
+        .s_axi_wdata   (s1_wdata), .s_axi_wstrb(s1_wstrb), .s_axi_wlast(s1_wlast), .s_axi_wvalid(s1_wvalid), .s_axi_wready(s1_wready),
+        .s_axi_bid     (s1_bid), .s_axi_bresp(s1_bresp), .s_axi_bvalid(s1_bvalid), .s_axi_bready(s1_bready),
+        .s_axi_arid    (s1_arid), .s_axi_araddr(s1_araddr[22:0]), .s_axi_arlen(s1_arlen), .s_axi_arsize(s1_arsize), .s_axi_arburst(s1_arburst), .s_axi_arvalid(s1_arvalid), .s_axi_arready(s1_arready),
+        .s_axi_rid     (s1_rid), .s_axi_rdata(s1_rdata), .s_axi_rresp(s1_rresp), .s_axi_rlast(s1_rlast), .s_axi_rvalid(s1_rvalid), .s_axi_rready(s1_rready),
+        .m_axi_awid    (l2_awid), .m_axi_awaddr(l2_awaddr), .m_axi_awlen(l2_awlen), .m_axi_awsize(l2_awsize), .m_axi_awburst(l2_awburst), .m_axi_awvalid(l2_awvalid), .m_axi_awready(l2_awready),
+        .m_axi_wdata   (l2_wdata), .m_axi_wstrb(l2_wstrb), .m_axi_wlast(l2_wlast), .m_axi_wvalid(l2_wvalid), .m_axi_wready(l2_wready),
+        .m_axi_bid     (l2_bid), .m_axi_bresp(l2_bresp), .m_axi_bvalid(l2_bvalid), .m_axi_bready(l2_bready),
+        .m_axi_arid    (l2_arid), .m_axi_araddr(l2_araddr), .m_axi_arlen(l2_arlen), .m_axi_arsize(l2_arsize), .m_axi_arburst(l2_arburst), .m_axi_arvalid(l2_arvalid), .m_axi_arready(l2_arready),
+        .m_axi_rid     (l2_rid), .m_axi_rdata(l2_rdata), .m_axi_rresp(l2_rresp), .m_axi_rlast(l2_rlast), .m_axi_rvalid(l2_rvalid), .m_axi_rready(l2_rready),
+        .flush_req     (l2_flush_req),
+        .flush_inv     (l2_flush_inv),
+        .flush_busy    (l2_flush_busy),
+        .stat_clr      (l2_stat_clr),
+        .stat_hits     (l2_stat_hits),
+        .stat_misses   (l2_stat_misses),
+        .stat_wb       (l2_stat_wb)
+    );
+
     wire             axi_init_done;
     wire [22:0]      s_wr_addr, s_rd_addr;
     wire [LEN_W-1:0] s_wr_len,  s_rd_len;
@@ -300,11 +377,11 @@ module vexriscv_psram_board_top #(
     ) u_axi4_to_native (
         .clk       (soc_clk),
         .rst_n     (soc_rst_n),
-        .awid      (s1_awid), .awaddr(s1_awaddr[22:0]), .awlen(s1_awlen), .awsize(s1_awsize), .awburst(s1_awburst), .awvalid(s1_awvalid), .awready(s1_awready),
-        .wdata     (s1_wdata), .wstrb(s1_wstrb), .wlast(s1_wlast), .wvalid(s1_wvalid), .wready(s1_wready),
-        .bid       (s1_bid), .bresp(s1_bresp), .bvalid(s1_bvalid), .bready(s1_bready),
-        .arid      (s1_arid), .araddr(s1_araddr[22:0]), .arlen(s1_arlen), .arsize(s1_arsize), .arburst(s1_arburst), .arvalid(s1_arvalid), .arready(s1_arready),
-        .rid       (s1_rid), .rdata(s1_rdata), .rresp(s1_rresp), .rlast(s1_rlast), .rvalid(s1_rvalid), .rready(s1_rready),
+        .awid      (l2_awid), .awaddr(l2_awaddr), .awlen(l2_awlen), .awsize(l2_awsize), .awburst(l2_awburst), .awvalid(l2_awvalid), .awready(l2_awready),
+        .wdata     (l2_wdata), .wstrb(l2_wstrb), .wlast(l2_wlast), .wvalid(l2_wvalid), .wready(l2_wready),
+        .bid       (l2_bid), .bresp(l2_bresp), .bvalid(l2_bvalid), .bready(l2_bready),
+        .arid      (l2_arid), .araddr(l2_araddr), .arlen(l2_arlen), .arsize(l2_arsize), .arburst(l2_arburst), .arvalid(l2_arvalid), .arready(l2_arready),
+        .rid       (l2_rid), .rdata(l2_rdata), .rresp(l2_rresp), .rlast(l2_rlast), .rvalid(l2_rvalid), .rready(l2_rready),
         .init_done (axi_init_done),
         .wr_addr   (s_wr_addr), .wr_len(s_wr_len), .wr_data(s_wr_data), .wr_valid(s_wr_valid), .wr_ready(s_wr_ready), .wr_done(s_wr_done), .wr_err(s_wr_err),
         .rd_addr   (s_rd_addr), .rd_len(s_rd_len), .rd_req(s_rd_req), .rd_accept(s_rd_accept), .rd_data(s_rd_data), .rd_valid(s_rd_valid), .rd_ready(s_rd_ready), .rd_err(s_rd_err)
@@ -332,6 +409,13 @@ module vexriscv_psram_board_top #(
         .uart_rx           (uart_rx),
         .uart_tx           (uart_tx),
         .led               (soc_led),
+        .l2_flush_req      (l2_flush_req),
+        .l2_flush_inv      (l2_flush_inv),
+        .l2_flush_busy     (l2_flush_busy),
+        .l2_stat_clr       (l2_stat_clr),
+        .l2_stat_hits      (l2_stat_hits),
+        .l2_stat_misses    (l2_stat_misses),
+        .l2_stat_wb        (l2_stat_wb),
         .sim_ctrl_wr       (),
         .sim_ctrl_data     ()
     );

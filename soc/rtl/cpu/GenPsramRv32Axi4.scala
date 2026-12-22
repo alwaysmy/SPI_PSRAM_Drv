@@ -3,6 +3,7 @@ package vexriscv.demo
 import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.amba4.axi.{Axi4ReadOnly, Axi4SpecRenamer}
+import spinal.lib.cpu.riscv.debug.DebugTransportModuleParameter
 import vexriscv.ip.{DataCacheConfig, InstructionCacheConfig}
 import vexriscv.plugin._
 import vexriscv.{Riscv, VexRiscv, VexRiscvConfig, plugin}
@@ -18,6 +19,9 @@ object GenPsramRv32Axi4 {
         resetActiveLevel = LOW
       )
     ).generate {
+      val debugResetn = Bool().setName("debugResetn")
+      val jtagCd = ClockDomain.external("jtag", withReset = false)
+
       val cpuConfig = VexRiscvConfig(
         plugins = List(
           new IBusCachedPlugin(
@@ -26,7 +30,7 @@ object GenPsramRv32Axi4 {
             compressedGen = true,
             injectorStage = true,
             config = InstructionCacheConfig(
-              cacheSize = 4096,
+              cacheSize = 16384,
               bytePerLine = 64,
               wayCount = 1,
               addressWidth = 32,
@@ -41,7 +45,7 @@ object GenPsramRv32Axi4 {
           ),
           new DBusCachedPlugin(
             config = new DataCacheConfig(
-              cacheSize = 4096,
+              cacheSize = 16384,
               bytePerLine = 64,
               wayCount = 1,
               addressWidth = 32,
@@ -70,7 +74,7 @@ object GenPsramRv32Axi4 {
             separatedAddSub = false,
             executeInsertion = true
           ),
-          new FullBarrelShifterPlugin,
+          new FullBarrelShifterPlugin(earlyInjection = true),
           new MulPlugin,
           new DivPlugin,
           new HazardSimplePlugin(
@@ -104,10 +108,24 @@ object GenPsramRv32Axi4 {
               mcycleAccess = CsrAccess.READ_ONLY,
               minstretAccess = CsrAccess.READ_ONLY,
               ecallGen = true,
+              ebreakGen = true,
               wfiGenAsWait = false,
               ucycleAccess = CsrAccess.NONE,
-              uinstretAccess = CsrAccess.NONE
+              uinstretAccess = CsrAccess.NONE,
+              withPrivilegedDebug = true,
+              debugTriggers = 2
             )
+          ),
+          new EmbeddedRiscvJtag(
+            p = DebugTransportModuleParameter(
+              addressWidth = 7,
+              version = 1,
+              idle = 7
+            ),
+            debugCd = ClockDomain.current.copy(reset = debugResetn),
+            jtagCd = jtagCd,
+            withTap = false,
+            withTunneling = true
           ),
           new YamlPlugin("cpu_psram_rv32imac.yaml")
         )
@@ -126,7 +144,7 @@ object GenPsramRv32Axi4 {
           case p: DBusCachedPlugin =>
             p.dBus.setAsDirectionLess()
             Axi4SpecRenamer(
-              master(p.dBus.toAxi4Shared().toAxi4().toFullConfig())
+              master(p.dBus.toAxi4Shared(stageCmd = false, pendingWritesMax = 7).toAxi4().toFullConfig())
                 .setName("dBusAxi")
             )
           case _ =>
@@ -136,3 +154,4 @@ object GenPsramRv32Axi4 {
     }
   }
 }
+

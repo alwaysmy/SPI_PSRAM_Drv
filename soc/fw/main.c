@@ -1,8 +1,8 @@
 #include "soc_hw.h"
 
-/* 低 64 KB 测试区（兼容 ModelSim 64 KB PSRAM 模型，避开 0x80000000..0x80003FFF .data/.bss） */
-#define PSRAM_TEST_A    0x80004000u  /* 8 KB: 2x D-Cache size */
-#define PSRAM_TEST_B    0x80006000u  /* 8 KB: D-Cache eviction region */
+/* 低 64 KB 测试区（兼容 ModelSim 64 KB PSRAM 模型，避开 0x80000000..0x80002FFF .data/.bss） */
+#define PSRAM_TEST_A    0x80003000u  /* 4 KB 测试区 */
+#define PSRAM_TEST_B    0x80004000u  /* 16 KB: 1x L1 D-Cache 驱逐区 (256 lines × 64B) */
 #define PSRAM_TEST_AMO  0x80008000u  /* AMO/LRSC target word */
 
 /* 全空间压测区：[0x80020000, 0x807FF000) = 8,060 KiB（避开低 128 KB 代码/栈与顶 4 KB 保留边界） */
@@ -35,13 +35,26 @@ static uint32_t ref_workload(uint32_t n, uint32_t seed) {
 }
 
 void evict_dcache(void) {
+    /* 1. 硬件刷盘并失效 64 KB L2 Write-Back Cache，确保全部脏行落盘到物理 PSRAM */
+    l2_flush(1);
+    /* 2. 读 16 KB (256 × 64B line) 驱逐 16 KB 1-way L1 D-Cache */
     volatile uint32_t *ev = (volatile uint32_t *)PSRAM_TEST_B;
     uint32_t sink = 0;
-    /* 64B line, 4KB D-Cache = 64 lines -> 读取 128 个 line (8KB) 彻底驱逐脏行 */
-    for (uint32_t i = 0; i < 128u; i++) {
+    for (uint32_t i = 0; i < 256u; i++) {
         sink ^= ev[i * 16u];
     }
     (void)sink;
+}
+
+static void print_l2_stats(const char *tag) {
+    uint32_t h = L2_HITS;
+    uint32_t m = L2_MISSES;
+    uint32_t w = L2_WB;
+    uint64_t tot = (uint64_t)h + (uint64_t)m;
+    uint64_t rate_x100 = (tot > 0ULL) ? udiv64((uint64_t)h * 10000ULL, tot) : 0ULL;
+    soc_printf("L2 [%s] hits=%u misses=%u wb=%u hit_rate=", tag, h, m, w);
+    print_fixed2(rate_x100);
+    soc_printf("%%\n");
 }
 
 static void ensure_bench_loaded(void) {
@@ -72,9 +85,9 @@ static void run_quick_suite(void) {
     soc_printf("VexRiscv RV32IMAC + PSRAM AXI4-CDC Boot!\n");
     soc_printf("PSRAM_STATUS=0x%08X\n", PSRAM_STATUS);
 
-    /* T1: 8 KB Cache 满载写回 + 驱逐 + 重载校验 */
+    /* T1: 4 KB Cache 满载写回 + L2 刷盘 + L1 驱逐 + 重载校验 */
     volatile uint32_t *buf = (volatile uint32_t *)PSRAM_TEST_A;
-    const uint32_t NWORDS = 2048u;
+    const uint32_t NWORDS = 1024u;
     for (uint32_t i = 0; i < NWORDS; i++) {
         buf[i] = 0xA5000000u ^ (i * 0x01010101u);
     }
@@ -280,13 +293,54 @@ static void run_full_psram_stress(void) {
     if (tot != 0u) LED_REG = 2u;
 }
 
+/* ---- 串口动态加载器（无需重编 FPGA 位流，秒级下载并运行任意 RV32IMAC 固件）---- */
+static uint32_t uart_get_u32(void) {
+    uint32_t v = (uint32_t)(uint8_t)uart_getc();
+    v |= (uint32_t)(uint8_t)uart_getc() << 8;
+    v |= (uint32_t)(uint8_t)uart_getc() << 16;
+    v |= (uint32_t)(uint8_t)uart_getc() << 24;
+    return v;
+}
+
+static void uart_load_and_run(void) {
+    soc_printf("VEXLOAD_READY\n");
+    uint32_t magic = uart_get_u32();
+    uint32_t addr  = uart_get_u32();
+    uint32_t size  = uart_get_u32();
+    uint32_t entry = uart_get_u32();
+    if (magic != 0x31584556u || addr < 0x80020000u || (addr + size) > 0x807FF000u || size == 0u) {
+        soc_printf("VEXLOAD_ERR_HDR magic=0x%08X addr=0x%08X size=%u\n", magic, addr, size);
+        return;
+    }
+    volatile uint8_t *dst = (volatile uint8_t *)(uintptr_t)addr;
+    uint32_t csum = 0u;
+    for (uint32_t i = 0; i < size; i++) {
+        uint8_t b = (uint8_t)uart_getc();
+        dst[i] = b;
+        csum = ((csum << 5) | (csum >> 27)) ^ (uint32_t)b;
+    }
+    uint32_t exp_csum = uart_get_u32();
+    if (csum != exp_csum) {
+        soc_printf("VEXLOAD_ERR_CSUM got=0x%08X exp=0x%08X\n", csum, exp_csum);
+        return;
+    }
+    l2_flush(0);
+    __asm__ volatile ("fence\n fence.i\n" ::: "memory");
+    soc_printf("VEXLOAD_OK addr=0x%08X size=%u entry=0x%08X\n", addr, size, entry);
+    while (UART_STATUS & 1u) { }
+    typedef void (*entry_fn_t)(void);
+    ((entry_fn_t)(uintptr_t)entry)();
+    soc_printf("\nVEXLOAD_RET\n");
+}
+
 static void print_menu(void) {
-    soc_printf("\n--- VexRiscv RV32IMAC (100MHz) + PSRAM (131.25MHz) Menu ---\n");
+    soc_printf("\n--- VexRiscv RV32IMAC (100MHz, 16KB L1 + 64KB L2 WB) + PSRAM (131.25MHz) ---\n");
     soc_printf("  [1] Quick Self-Test (T1-T4: Cache/Narrow/RV32A/PSRAM Exec)\n");
     soc_printf("  [2] Full ~8 MiB PSRAM Stress (Seq + Bitflip + Strided/Byte)\n");
-    soc_printf("  [3] EEMBC CoreMark 1.0 (PSRAM Exec, 4000 iters, ~15s)\n");
-    soc_printf("  [4] Dhrystone 2.1 (PSRAM Exec, 500000 runs, ~2s)\n");
+    soc_printf("  [3] EEMBC CoreMark 1.0 (PSRAM Exec, 4000 iters)\n");
+    soc_printf("  [4] Dhrystone 2.1 (PSRAM Exec, 500000 runs)\n");
     soc_printf("  [a] Run ALL ([1]+[2]+[3]+[4])\n");
+    soc_printf("  [L] UART Binary Loader -> PSRAM & Run (no bitstream rebuild!)\n");
     soc_printf("Select> ");
 }
 
@@ -302,20 +356,34 @@ int main(void) {
         if (ch == '1' || ch == 'r' || ch == 'R') {
             run_quick_suite();
         } else if (ch == '2') {
+            l2_stat_reset();
             run_full_psram_stress();
+            print_l2_stats("8MiB");
         } else if (ch == '3') {
             ensure_bench_loaded();
+            l2_stat_reset();
             run_coremark_bench();
+            print_l2_stats("CoreMark");
         } else if (ch == '4') {
             ensure_bench_loaded();
+            l2_stat_reset();
             run_dhrystone_bench();
+            print_l2_stats("Dhrystone");
         } else if (ch == 'a' || ch == 'A') {
             run_quick_suite();
+            l2_stat_reset();
             run_full_psram_stress();
+            print_l2_stats("8MiB");
             ensure_bench_loaded();
+            l2_stat_reset();
             run_coremark_bench();
+            print_l2_stats("CoreMark");
+            l2_stat_reset();
             run_dhrystone_bench();
+            print_l2_stats("Dhrystone");
             soc_printf("\n==== FULL BOARD BENCHMARK SUITE DONE ====\n");
+        } else if (ch == 'L') {
+            uart_load_and_run();
         } else {
             print_menu();
         }

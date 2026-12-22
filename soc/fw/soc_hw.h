@@ -14,7 +14,21 @@
 #define CYCLE_LO        (*(volatile uint32_t *)(MMIO_BASE + 0x14u))
 #define CYCLE_HI        (*(volatile uint32_t *)(MMIO_BASE + 0x18u))
 #define LED_REG         (*(volatile uint32_t *)(MMIO_BASE + 0x20u))
+#define L2_CTRL         (*(volatile uint32_t *)(MMIO_BASE + 0x30u))
+#define L2_STATUS       (*(volatile uint32_t *)(MMIO_BASE + 0x34u))
+#define L2_HITS         (*(volatile uint32_t *)(MMIO_BASE + 0x38u))
+#define L2_MISSES       (*(volatile uint32_t *)(MMIO_BASE + 0x3Cu))
+#define L2_WB           (*(volatile uint32_t *)(MMIO_BASE + 0x40u))
 #define SIM_CTRL        (*(volatile uint32_t *)(MMIO_BASE + 0xF0u))
+
+static inline void l2_flush(int invalidate) {
+    L2_CTRL = invalidate ? 3u : 1u;
+    while (L2_STATUS & 1u) { }
+}
+
+static inline void l2_stat_reset(void) {
+    L2_CTRL = 4u;
+}
 
 static inline uint64_t rd_mcycle(void) {
     uint32_t hi1, lo, hi2;

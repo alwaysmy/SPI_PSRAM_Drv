@@ -26,6 +26,7 @@ $Files = @(
     "soc/rtl/periph/simple_uart_rx.v",
     "soc/rtl/periph/axi4_bootrom.v",
     "soc/rtl/periph/axi4_mmio_regs.v",
+    "soc/rtl/bus/axi4_l2_wb_cache.v",
     "soc/rtl/bus/rv_axi4_xbar.v",
     "soc/rtl/vexriscv_psram_soc.v",
     "soc/sim/tb_vexriscv_psram_soc.v"
