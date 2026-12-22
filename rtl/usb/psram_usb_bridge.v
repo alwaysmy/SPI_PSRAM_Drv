@@ -1,14 +1,13 @@
 `timescale 1ns / 1ps
 //=============================================================================================
-// psram_usb_bridge : XillyUSB 32bit 通道 <-> PSRAM native 口桥（bus_clk 单时钟域）
+// psram_usb_bridge : USB3 32-bit 流通道 <-> PSRAM native 口桥（bus_clk 单时钟域）
 //
-// 用法（PC 侧，Git Bash）：
-//   写：dd if=data.bin   of=\\\\.\\xillyusb_00_write_32 bs=32k
-//   读：dd if=\\\\.\\xillyusb_00_read_32 of=out.bin bs=32k
-// 语义：两通道各自独立的自动递增地址指针，通道 open 的下降沿归零。
-//       写：PC 字节流按 32B 装配成 burst 写入 PSRAM（非 32B 倍数尾部在通道关闭时丢弃）
-//       读：持续从 PSRAM 读出（读指针自增），PC 读多少取多少
-// 无 FIFO IP：写侧 8 字累积器 + 读侧 32 字读出缓冲（BRAM），流控用 xillyusb 的 full/empty。
+// 适用场景：对接自研 usb3_device (EP1 32-bit 通道) 或通用 32-bit 流接口。
+// 语义：两通道各自独立的自动递增地址指针（回绕上限 USER_ADDR_LIMIT），通道 open 下降沿归零。
+//       写：输入 32-bit 字流按 BURST_BYTES 装配成 burst 写入 PSRAM（非整突发尾部在关流时丢弃）
+//       读：2-in-flight 预取持续从 PSRAM 读出（读指针自增），上游按需取数
+// 实现：全分布式 LUTRAM 双缓冲 FIFO（0 BRAM，WFIFO=2*BURST_WORDS，RFIFO=4*BURST_WORDS），
+//       流控使用 full/empty（注意：本桥 r_data 为 FWFT 队头，接 usb3_device 前须经标准 1 拍 FIFO）。
 //=============================================================================================
 
 module psram_usb_bridge #(
@@ -19,14 +18,14 @@ module psram_usb_bridge #(
     input  wire                bus_clk,
     input  wire                rst_n,
 
-    // ---- xillyusb / USB3 user_w_write_32（PC -> PSRAM）----
+    // ---- USB3 32-bit 写流输入（PC -> PSRAM）----
     input  wire                w_wren,
     input  wire [31:0]         w_data,
     output wire                w_full,
     input  wire                w_open,
 
-    // ---- xillyusb / USB3 user_r_read_32（PSRAM -> PC）----
-    input  wire                r_rden,       // USB 取数（对队头弹出）
+    // ---- USB3 32-bit 读流输出（PSRAM -> PC）----
+    input  wire                r_rden,       // 下游取数（对队头弹出）
     output wire [31:0]         r_data,       // FWFT：队头字
     output wire                r_empty,
     output wire                r_eof,
