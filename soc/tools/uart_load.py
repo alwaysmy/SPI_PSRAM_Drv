@@ -73,21 +73,17 @@ def main():
         tx_ms = (time.time() - t_tx0) * 1000.0
         print(f"[UART_LOAD] Transmitted in {tx_ms:.1f} ms, waiting for target output...")
 
-        # 收集目标运行输出直到 VEXLOAD_RET 或超时
+        # 收集目标运行输出直到 VEXLOAD_RET / VEXLOAD_ERR 或总超时
         out = bytearray()
         t1 = time.time()
-        last_rx = t1
         while time.time() - t1 < args.timeout:
             c = ser.read(512)
             if c:
                 out.extend(c)
                 sys.stdout.write(c.decode("utf-8", "replace"))
                 sys.stdout.flush()
-                last_rx = time.time()
                 if b"VEXLOAD_RET" in out or b"VEXLOAD_ERR" in out:
                     break
-            elif len(out) > 0 and (time.time() - last_rx > 2.0):
-                break
 
         if b"VEXLOAD_ERR" in out:
             sys.exit(1)

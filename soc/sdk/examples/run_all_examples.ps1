@@ -14,7 +14,7 @@ $Loader  = Join-Path $SocDir "tools\uart_load.py"
 . (Join-Path $SdkDir "toolchain\toolchain.ps1")
 $tc = Get-VexToolchain
 
-$suites = @("01_dsp_suite", "02_control_suite", "03_kinematics_suite")
+$suites = @("01_dsp_suite", "02_control_suite", "03_kinematics_suite", "04_big_ram_suite")
 foreach ($s in $suites) {
     $dir = Join-Path $ExRoot $s
     $out = Join-Path $dir "build"
@@ -38,7 +38,7 @@ foreach ($s in $suites) {
     & $tc.ObjCopy -O binary $elf $bin
 
     if (-not $BuildOnly) {
-        & $tc.Python $Loader $Port $bin --addr 0x80020000 --timeout 20
+        & $tc.Python $Loader $Port $bin --addr 0x80020000 --timeout 60
         if ($LASTEXITCODE -ne 0) { throw "UART run failed: $s" }
     }
 }

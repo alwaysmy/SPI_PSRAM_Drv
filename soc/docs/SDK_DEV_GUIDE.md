@@ -20,10 +20,11 @@ soc/
 │   │   ├── vex_soc_hal.h              # 片上 MMIO / UART / 64-bit CSR / L2 Cache HAL
 │   │   └── vex_soc_fmt.h              # 轻量定点格式化与算法耗时统计打印辅助
 │   ├── examples/                      # 软核算法基准例程（一键编译并通过串口实板跑分）
-│   │   ├── run_all_examples.ps1       # 一键编译并下载运行全部 3 套 15 项算法例程
+│   │   ├── run_all_examples.ps1       # 一键编译并下载运行全部 4 套 19 项算法例程
 │   │   ├── 01_dsp_suite/              # FFT-256 / FIR-64 / IIR-4xBQ / DLIA / CORDIC
 │   │   ├── 02_control_suite/          # PID / FOC+SVPWM / Kalman-2D(Q16 vs f32) / LQR
-│   │   └── 03_kinematics_suite/       # 6DOF-FK / 3DOF-IK / DLS-IK / SLERP / S-Curve
+│   │   ├── 03_kinematics_suite/       # 6DOF-FK / 3DOF-IK / DLS-IK / SLERP / S-Curve
+│   │   └── 04_big_ram_suite/          # FFT-64K(384KB) / Sobel-1MP(2M) / A*512(3.3M) / Radix768K(6M)
 │   └── template/                      # 可直接复制新建工程的裸机编程模板
 │       ├── app_psram.ld               # 链接至 PSRAM 0x8002_0000（8,060 KiB 可用）
 │       ├── start.S                    # 清零 .bss -> app_main() -> 返回 BootROM
