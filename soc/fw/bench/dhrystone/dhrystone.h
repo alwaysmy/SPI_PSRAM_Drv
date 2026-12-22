@@ -356,9 +356,9 @@
 #define printf soc_printf
 /* variables for time measurement: */
 
-#define HZ 100000000ULL
+#define HZ SYS_CLK_HZ
 #define Too_Small_Time 1000000ULL
-#define CLOCK_TYPE "mcycle(100MHz)"
+#define CLOCK_TYPE "mcycle"
 #define Start_Timer() do { Begin_Inst = rd_minstret(); Begin_Time = rd_mcycle(); } while (0)
 #define Stop_Timer()  do { End_Time = rd_mcycle(); End_Inst = rd_minstret(); } while (0)
 

@@ -191,9 +191,9 @@ static void run_full_psram_stress(void) {
     }
     uint64_t tr1 = rd_mcycle();
 
-    /* MB/s * 100 = bytes * 100_000_000 * 100 / (cyc * 1_000_000) = bytes * 10_000 / cyc */
-    uint64_t w_mbs_x100 = udiv64((uint64_t)FULL_TEST_BYTES * 10000ULL, tw1 - tw0);
-    uint64_t r_mbs_x100 = udiv64((uint64_t)FULL_TEST_BYTES * 10000ULL, tr1 - tr0);
+    /* MB/s * 100 = bytes * SYS_CLK_MHZ * 100 / cyc */
+    uint64_t w_mbs_x100 = udiv64((uint64_t)FULL_TEST_BYTES * SYS_CLK_MHZ * 100ULL, tw1 - tw0);
+    uint64_t r_mbs_x100 = udiv64((uint64_t)FULL_TEST_BYTES * SYS_CLK_MHZ * 100ULL, tr1 - tr0);
     soc_printf("[P1] Seq Pattern  : %s (errs=%u) | WR ", errs == 0u ? "PASS" : "FAIL", errs);
     print_fixed2(w_mbs_x100);
     soc_printf(" MB/s | RD ");
@@ -221,8 +221,8 @@ static void run_full_psram_stress(void) {
         }
     }
     uint64_t t2r1 = rd_mcycle();
-    uint64_t w2_mbs_x100 = udiv64((uint64_t)FULL_TEST_BYTES * 10000ULL, t2w1 - t2w0);
-    uint64_t r2_mbs_x100 = udiv64((uint64_t)FULL_TEST_BYTES * 10000ULL, t2r1 - t2r0);
+    uint64_t w2_mbs_x100 = udiv64((uint64_t)FULL_TEST_BYTES * SYS_CLK_MHZ * 100ULL, t2w1 - t2w0);
+    uint64_t r2_mbs_x100 = udiv64((uint64_t)FULL_TEST_BYTES * SYS_CLK_MHZ * 100ULL, t2r1 - t2r0);
     soc_printf("[P2] Inv Bitflip  : %s (errs=%u) | WR ", errs2 == 0u ? "PASS" : "FAIL", errs2);
     print_fixed2(w2_mbs_x100);
     soc_printf(" MB/s | RD ");
@@ -285,7 +285,7 @@ static void run_full_psram_stress(void) {
     uint64_t t31 = rd_mcycle();
     soc_printf("[P3] Strided/Byte : %s (errs=%u, %u pts, ",
                errs3 == 0u ? "PASS" : "FAIL", errs3, N_RAND);
-    print_fixed2(udiv64(t31 - t30, 1000000ULL));
+    print_fixed2(udiv64((t31 - t30) * 100ULL, SYS_CLK_HZ));
     soc_printf(" s)\n");
 
     uint32_t tot = errs + errs2 + errs3;

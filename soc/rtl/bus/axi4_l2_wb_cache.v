@@ -213,11 +213,11 @@ module axi4_l2_wb_cache #(
     wire pick_rd    = s_axi_arvalid && (!s_axi_awvalid ||  rr_prio);
     wire wb_start   = (st == ST_WB_PRIME) && !m_axi_awvalid && (wb_b_pend < 3'd3);
 
-    assign s_axi_awready = idle_ready && pick_wr;
-    assign s_axi_arready = idle_ready && pick_rd;
-    // 严格 AXI4：WREADY 不组合依赖 WVALID
+    // 严格 AXI4 & 切断时序关键路径：READY 不组合依赖 AWVALID / AWADDR / aw_oob
+    assign s_axi_awready = idle_ready && (!s_axi_arvalid || !rr_prio);
+    assign s_axi_arready = idle_ready && (!s_axi_awvalid ||  rr_prio);
     assign s_axi_wready  = (st == ST_WR_WAIT_W) ||
-                           (idle_ready && pick_wr && !aw_oob) ||
+                           (idle_ready && (!s_axi_arvalid || !rr_prio)) ||
                            (st == ST_ERR_W);
 
     assign m_axi_rready  = (st == ST_FILL_R);
@@ -446,7 +446,19 @@ module axi4_l2_wb_cache #(
                             req_rem   <= s_axi_awlen;
                             req_burst <= s_axi_awburst;
                             if (aw_oob) begin
-                                st <= ST_ERR_W;
+                                if (s_axi_wvalid) begin
+                                    if (s_axi_wlast || (s_axi_awlen == 8'd0)) begin
+                                        s_axi_bid    <= s_axi_awid;
+                                        s_axi_bresp  <= 2'b10; // SLVERR
+                                        s_axi_bvalid <= 1'b1;
+                                        st           <= ST_IDLE;
+                                    end else begin
+                                        req_rem <= s_axi_awlen - 8'd1;
+                                        st      <= ST_ERR_W;
+                                    end
+                                end else begin
+                                    st <= ST_ERR_W;
+                                end
                             end else if (s_axi_wvalid) begin
                                 // 同拍接走 AW + W，直接进 TAG_CHK（2 拍写命中！）
                                 req_wdata <= s_axi_wdata;

@@ -77,7 +77,8 @@ void run_dhrystone_bench (void)
   /* Arguments */
   Number_Of_Runs = NUMBER_OF_RUNS;
 
-  soc_printf("\n=== [BENCH] Dhrystone 2.1 (Code+Data in PSRAM @ 100 MHz, no-inline) ===\n");
+  soc_printf("\n=== [BENCH] Dhrystone 2.1 (Code+Data in PSRAM @ %u MHz, no-inline) ===\n",
+             (uint32_t)SYS_CLK_MHZ);
 
   memset(&Rec_Glob_1, 0, sizeof(Rec_Type));
   memset(&Rec_Glob_2, 0, sizeof(Rec_Type));
@@ -189,8 +190,8 @@ void run_dhrystone_bench (void)
   uint64_t runs = (uint64_t)Number_Of_Runs;
   uint64_t dhry_per_sec = udiv64(runs * HZ, cyc);
   uint64_t dmips_x100   = udiv64(dhry_per_sec * 100ULL, 1757ULL);
-  uint64_t dmips_mhz_x100 = udiv64(dmips_x100, 100ULL);
-  uint64_t secs_x100    = udiv64(cyc, 1000000ULL);
+  uint64_t dmips_mhz_x100 = udiv64(dmips_x100, SYS_CLK_MHZ);
+  uint64_t secs_x100    = udiv64(cyc * 100ULL, HZ);
   uint64_t ipc_x100     = udiv64(ins * 100ULL, cyc);
 
   soc_printf("Dhrystone Verify : %s (errs=%d)\n", err == 0 ? "PASS" : "FAIL", err);

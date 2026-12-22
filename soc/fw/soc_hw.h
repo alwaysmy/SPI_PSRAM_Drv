@@ -4,7 +4,10 @@
 #include <stdint.h>
 #include <stddef.h>
 
-#define SYS_CLK_HZ      100000000ULL
+#ifndef SYS_CLK_HZ
+#define SYS_CLK_HZ      125000000ULL
+#endif
+#define SYS_CLK_MHZ     (SYS_CLK_HZ / 1000000ULL)
 
 #define MMIO_BASE       0xF0000000u
 #define UART_TXDATA     (*(volatile uint32_t *)(MMIO_BASE + 0x00u))

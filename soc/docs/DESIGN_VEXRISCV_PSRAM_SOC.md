@@ -90,33 +90,52 @@
 2. **ModelSim 全栈仿真结果**（`soc/sim/run_soc_sim.ps1`，`100 MHz <-> 131.25 MHz`）：
    - T1–T4 全通过（`cycles = 0x0002E3A0`，较无 L2 时的 `0x00042F18` 减少约 85K 拍），串口实收 `215` 字符 `0` 帧错，PSRAM `protocol_errs = 0`。
 3. **Vivado 2018.3 实现实测（`xc7a35tcsg325-2`, `vexriscv_psram_board_top`, `16KB L1 + 64KB L2 WB + BSCANE2 Debug`）**：
-   - **时序全部收敛**（`0 Errors / 0 Critical Warnings`，`All user specified timing constraints are met`，`No ASYNC_REG = 0`）：
-     - 全局 **`WNS = +0.150 ns`**（`TNS = 0`）、**`WHS = +0.048 ns`**（`THS = 0`）、`WPWS = +2.680 ns`；
-     - `soc_clk_unbuf`（100.00 MHz）**`WNS = +0.150 ns`**、`WHS = +0.048 ns`；
-     - `psram_clk_unbuf`（131.25 MHz）**`WNS = +0.672 ns`**、`WHS = +0.048 ns`；
-     - `jtag_tck`（10 MHz `BSCANE2`）`WNS = +96.210 ns`、`WHS = +0.130 ns`，与 `soc_clk` 跨时钟域 100% Safe；
-     - 跨时钟 `soc_clk -> psram_clk` `+4.027 ns`，`psram_clk -> soc_clk` `+3.641 ns`，`psram_rx_clk -> psram_clk` `+0.868 ns`。
-   - **Routed 资源占用**：整片 **`6,585 LUT`**（Logic `5,902` + LUTRAM `680` + SRL `3`，占 35T 约 **31.7%**）/ **`4,827 FF`**（11.6%）/ **`32 RAMB36 + 5 RAMB18`**（等效 34.5 块 BRAM36，占 69%）/ **`4 DSP48`**：
-     - `u_cpu`（16 KB I/D$ + RV Debug）：`2,699 LUT / 1,949 FF / 8 RAMB36 + 4 RAMB18 / 4 DSP`（其中 `debugModule_1 + debugTransportModuleTunneled_1` 仅占 `290 LUT / 413 FF / 0 BRAM`）；
-     - `u_l2_cache`（64 KB 统一 WB L2）：`509 LUT / 295 FF / 16 RAMB36 + 1 RAMB18`；
-     - `u_axi4_to_native`：`1,312 LUT / 1,252 FF / 0 BRAM`；
+   - **125 MHz 主频一次收敛**（切断 `axi4_l2_wb_cache` `s_axi_wready` 对 `aw_oob` 组合依赖后，`SOC_PLL_DIV=8`；`0 Errors / 0 Critical Warnings`，`All user specified timing constraints are met`，`No ASYNC_REG = 0`，单轮完整综合+实现+位流耗时约 `3.5–3.9 min`）：
+     - 全局：**`WNS = +0.073 ns`**（`TNS = 0`）、**`WHS = +0.071 ns`**（`THS = 0`）、`WPWS = +2.680 ns`；
+     - `soc_clk_unbuf`（**125.00 MHz**）：**`WNS = +0.073 ns`**、`WHS = +0.071 ns`（100 MHz 版为 `+0.150 ns`）；
+     - `psram_clk_unbuf`（**131.25 MHz**）：**`WNS = +0.511 ns`**、`WHS = +0.102 ns`；
+     - `jtag_tck`（10 MHz `BSCANE2`）：`WNS = +95.740 ns`、`WHS = +0.121 ns`，与 `soc_clk` 跨时钟域 100% Safe；
+     - 跨时钟：`soc_clk -> psram_clk` `+3.837 ns`，`psram_clk -> soc_clk` `+4.005 ns`，`psram_rx_clk -> psram_clk` `+1.706 ns`。
+   - **Routed 资源占用（125 MHz 版）**：整片 **`6,641 LUT`**（Logic `5,958` + LUTRAM `680` + SRL `3`，占 35T 约 **31.9%**）/ **`4,829 FF`**（11.6%）/ **`32 RAMB36 + 5 RAMB18`**（等效 34.5 块 BRAM36，占 69%）/ **`4 DSP48`**：
+     - `u_cpu`（16 KB I/D$ + RV Debug）：`2,735 LUT / 1,949 FF / 8 RAMB36 + 4 RAMB18 / 4 DSP`（其中 Debug 仅占 `289 LUT / 413 FF / 0 BRAM`）；
+     - `u_l2_cache`（64 KB 统一 WB L2）：`557 LUT / 295 FF / 16 RAMB36 + 1 RAMB18`；
+     - `u_axi4_to_native`：`1,282 LUT / 1,252 FF / 0 BRAM`；
      - `u_core`：`842 LUT / 315 FF / 0 BRAM`；
-     - `u_native_cdc`：`631 LUT / 297 FF / 0 BRAM`；
+     - `u_native_cdc`：`629 LUT / 297 FF / 0 BRAM`；
      - `u_phy`：`238 LUT / 164 FF / 0 BRAM`；
-     - `u_mmio`：`212 LUT / 267 FF`；
-     - `u_xbar`：`85 LUT / 41 FF`；
+     - `u_mmio`：`215 LUT / 269 FF`；
+     - `u_xbar`：`88 LUT / 41 FF`；
      - `u_bootrom`（32 KB）：`9 LUT / 26 FF / 8 RAMB36`。
-4. **实板优化前后性能对比（`19E80DA` SRAM 烧录 + `COM17` 实测，2026-12-23）**：
+4. **实板多阶段优化与 125 MHz 实测对比（`19E80DA` SRAM 烧录 + `COM17` 实测，2026-12-23）**：
 
-   | 测试指标（代码+数据全在 PSRAM @ 100 MHz） | 优化前（4 KB L1 WT，无 L2） | 优化后（16 KB L1 + 64 KB L2 WB） | 提升倍数 | L2 命中率 |
+   | 测试指标（代码+数据全在 PSRAM） | 初始版（100 MHz, 4 KB L1 WT） | L2 优化版（100 MHz, 16K L1 + 64K L2） | **125 MHz 版（16K L1 + 64K L2）** | 累计提升 |
    | :--- | :--- | :--- | :--- | :--- |
-   | **EEMBC CoreMark 1.0**（4,000 iters, `-O3 -funroll-loops`） | `113.05 CoreMark`（`1.13/MHz`, `IPC=0.31`） | **`226.22 CoreMark`**（**`2.26/MHz`**, **`IPC=0.62`**） | **2.00×** | **`99.99%`**（59.32M hits / 258 miss / 2 wb） |
-   | **Dhrystone 2.1**（500k runs, `-O3 no-inline`） | `15.12 DMIPS`（`0.15/MHz`, `IPC=0.14`） | **`54.98 DMIPS`**（**`0.55/MHz`**, **`IPC=0.53`**） | **3.64×** | **`99.99%`**（40.50M hits / 41 miss / 0 wb） |
-   | **8 MiB 全空间顺序写 [P1/P2]**（8,060 KiB, 0 错） | `9.99 MB/s` | **`13.84 MB/s`** | **1.39×** | **`87.70%`**（5.08M hits / 712k miss / 388k wb） |
-   | **8 MiB 全空间顺序读 [P1/P2]**（8,060 KiB, 0 错） | `17.77 MB/s` | **`16.85 MB/s`** | 0.95× | 含冷行 L2 fill + L1 refill |
-   | **全套基准总耗时**（T1–T4 + 8 MiB + CoreMark + Dhrystone） | `57.67 s` | **`26.25 s`** | **2.20×** | 全程 **0 误码** |
+   | **EEMBC CoreMark 1.0**（4,000 iters, `-O3 -funroll-loops`） | `113.05` (`1.13/MHz`, `IPC=0.31`) | `226.22` (`2.26/MHz`, `IPC=0.62`) | **`282.78 CoreMark`** (**`2.26/MHz`**, `IPC=0.62`, `14.14 s`) | **2.50×** |
+   | **Dhrystone 2.1**（500k runs, `-O3 no-inline`） | `15.12 DMIPS` (`0.15/MHz`, `IPC=0.14`) | `54.98 DMIPS` (`0.55/MHz`, `IPC=0.53`) | **`68.73 DMIPS`** (**`0.55/MHz`**, `IPC=0.53`, `4.14 s`) | **4.55×** |
+   | **8 MiB 全空间顺序写 [P1/P2]**（8,060 KiB, 0 错） | `9.99 MB/s` | `13.84 MB/s` | **`15.21 MB/s`** (`L2 87.70%`) | **1.52×** |
+   | **8 MiB 全空间顺序读 [P1/P2]**（8,060 KiB, 0 错） | `17.77 MB/s` | `16.85 MB/s` | **`19.45 MB/s`** | **1.09×** |
+   | **全套基准总耗时**（T1–T4 + 8 MiB + CoreMark + Dhrystone） | `57.67 s` | `26.25 s` | **`21.38 s`**（全程 **0 误码**） | **2.70×** |
 
-   * **与 ESP32（同款 ESP-PSRAM64H）对比结论**：同频效率方面，本方案 `2.26 CoreMark/MHz` 已达到并超过经典 ESP32（Xtensa LX6 约 `2.0–2.4 CoreMark/MHz`），且 131.25 MHz PSRAM 物理带宽（`62.38 MB/s`）超过 ESP32 典型 80 MHz QSPI PSRAM（实测 ~25–30 MB/s）；受限于 Artix-7 35T 工艺主频（100 MHz vs ESP32 240 MHz），单核绝对总分已超越 80–160 MHz 档位的 ESP32/ESP32-C3/C6，约达 240 MHz 满频 ESP32 单核的一半。
+   * **125 MHz 下与 ESP32（同款 ESP-PSRAM64H）对比结论**：同频效率 `2.26 CoreMark/MHz` 处于经典 ESP32（Xtensa LX6 ~`2.0–2.4/MHz`）区间，PSRAM 物理带宽 `62.38 MB/s` 显著高于 ESP32 80 MHz QSPI；125 MHz 单核总分 `282.8 CoreMark` 已超越 80–120 MHz 档位 ESP32/ESP32-C3，约为 240 MHz 满频 ESP32 单核的 50–60%。
+5. **125 MHz 软核算法例程实板耗时汇总（`soc/sdk/examples/`，免重编位流经 `COM17` 动态加载运行，`-O2`，全部 15/15 PASS，`L2 = 100.00%`）**：
+
+   | 类别 | 例程 / 算法 | 精度 | 单次耗时 | 等效吞吐 / 帧率 | IPC |
+   | :--- | :--- | :--- | :--- | :--- | :--- |
+   | **DSP** | `FFT-256`（Radix-2 Cooley-Tukey，含比特反转） | Q15 定点 | **`473.54 µs`** | `~2.11 kFrames/s` | `0.73` |
+   | **DSP** | `FIR-64`（64 阶 × 256 采样点） | Q15 定点 | **`1,470.57 µs`** | `~5.74 µs/sample` | `0.63` |
+   | **DSP** | `IIR-4xBiquad`（4 级级联 × 256 采样点） | Q14/Q15 | **`276.54 µs`** | `~1.08 µs/sample` | `0.79` |
+   | **DSP** | `DLIA-IQ`（正交数字锁相放大器 × 256 采样点） | Q15+CORDIC | **`612.48 µs`** | `~2.39 µs/sample` | `0.68` |
+   | **DSP** | `CORDIC`（16 级 `sin/cos + atan2`） | Q15/Q32 | **`4.23 µs`** | `~236 kCalls/s` | `0.67` |
+   | **控制** | `PID`（抗饱和 + 微分先行） | Q16.16 | **`0.39 µs`** | `~2.56 MHz` | `0.75` |
+   | **控制** | `FOC + SVPWM`（Clarke/Park/2xPI/InvPark/SVPWM） | Q15 定点 | **`0.78 µs`** | `~1.28 MHz` | `0.60` |
+   | **控制** | `Kalman-2D`（位置+速度卡尔曼滤波） | Q16.16 | **`4.40 µs`** | `~227 kHz` | `0.37` |
+   | **控制** | `Kalman-2D`（同算法软件浮点对比） | soft-f32 | **`34.43 µs`** | `~29 kHz`（定点快 **7.8×**） | `0.66` |
+   | **控制** | `LQR-4State`（4 状态状态反馈） | Q16.16 | **`0.64 µs`** | `~1.56 MHz` | `0.90` |
+   | **运动学** | `6DOF-FK`（UR5 DH 6 关节 4×4 矩阵连乘） | soft-f32 | **`840.84 µs`** | `~1.19 kHz` | `0.67` |
+   | **运动学** | `3DOF-IK`（空间 3 自由度解析逆解） | soft-f32 | **`75.10 µs`** | `~13.3 kHz` | `0.58` |
+   | **运动学** | `6DOF-DLS-IK`（数值雅可比单步阻尼迭代） | soft-f32 | **`5,962.53 µs`** | `~168 Hz` | `0.67` |
+   | **运动学** | `Quat-SLERP + RotMat`（四元数插值+旋转矩阵） | soft-f32 | **`65.16 µs`** | `~15.3 kHz` | `0.67` |
+   | **运动学** | `S-Curve`（7 段 S 型加减速轨迹采样） | soft-f32 | **`7.89 µs`** | `~126 kHz` | `0.64` |
 
 ---
 

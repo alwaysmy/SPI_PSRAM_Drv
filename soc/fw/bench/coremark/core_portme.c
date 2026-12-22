@@ -47,7 +47,8 @@ void portable_fini(core_portable *p) {
 extern int coremark_main(void);
 
 void run_coremark_bench(void) {
-    soc_printf("\n=== [BENCH] EEMBC CoreMark 1.0 (Code+Data in PSRAM @ 100 MHz) ===\n");
+    soc_printf("\n=== [BENCH] EEMBC CoreMark 1.0 (Code+Data in PSRAM @ %u MHz) ===\n",
+               (uint32_t)SYS_CLK_MHZ);
     seed1_volatile = 0x0;
     seed2_volatile = 0x0;
     seed3_volatile = 0x66;
@@ -59,12 +60,12 @@ void run_coremark_bench(void) {
     uint64_t cyc = cm_stop_cyc - cm_start_cyc;
     uint64_t ins = cm_stop_ins - cm_start_ins;
     uint64_t iter = (uint64_t)ITERATIONS;
-    /* secs_x100 = cyc * 100 / 100_000_000 = cyc / 1_000_000 */
-    uint64_t secs_x100 = udiv64(cyc, 1000000ULL);
-    /* CoreMark/s * 100 = iter * 100_000_000 * 100 / cyc */
-    uint64_t cm_x100 = udiv64(iter * 10000000000ULL, cyc);
-    /* CoreMark/MHz * 100 = cm_x100 / 100 = iter * 100_000_000 / cyc */
-    uint64_t cm_mhz_x100 = udiv64(iter * 100000000ULL, cyc);
+    /* secs_x100 = cyc * 100 / SYS_CLK_HZ */
+    uint64_t secs_x100 = udiv64(cyc * 100ULL, SYS_CLK_HZ);
+    /* CoreMark/s * 100 = iter * SYS_CLK_HZ * 100 / cyc */
+    uint64_t cm_x100 = udiv64(iter * SYS_CLK_HZ * 100ULL, cyc);
+    /* CoreMark/MHz * 100 = cm_x100 / SYS_CLK_MHZ */
+    uint64_t cm_mhz_x100 = udiv64(cm_x100, SYS_CLK_MHZ);
     /* IPC * 100 = ins * 100 / cyc */
     uint64_t ipc_x100 = udiv64(ins * 100ULL, cyc);
 

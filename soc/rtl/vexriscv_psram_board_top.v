@@ -17,8 +17,8 @@
 `default_nettype none
 
 module vexriscv_psram_board_top #(
-    parameter integer SOC_PLL_DIV      = 10,          // 1000 MHz / 10 = 100.00 MHz (可调 12 = 83.33 MHz)
-    parameter integer SOC_CLK_HZ       = 100_000_000,
+    parameter integer SOC_PLL_DIV      = 8,           // 1000 MHz / 8 = 125.00 MHz (10=100MHz, 12=83.33MHz)
+    parameter integer SOC_CLK_HZ       = 125_000_000,
     parameter integer UART_BAUD        = 115200,
     parameter integer INIT_US          = 150,
     parameter integer BURST_BYTES      = 256,
