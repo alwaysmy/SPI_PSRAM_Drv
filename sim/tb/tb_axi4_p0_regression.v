@@ -129,7 +129,8 @@ module tb_axi4_p0_regression;
         rready <= 1'b1;
         $display("PASS T2: 256-beat read under 25%% rready backpressure (errs=%0d)", errs);
 
-        // T3: Issue AR while previous burst FIFO still draining (assert arvalid early)
+        // T3: Issue back-to-back AR while previous burst FIFO still stalled (rready=0)
+        // Verifies pipelined AR acceptance does NOT clobber RID or data of burst A
         arid    <= 4'hA;
         araddr  <= 23'h000100;
         arlen   <= 8'd7;
@@ -137,17 +138,16 @@ module tb_axi4_p0_regression;
         rready  <= 1'b0;
         @(posedge clk);
         while (!arready) @(posedge clk);
-        // Immediately assert next AR while rready=0 so FIFO fills and stays non-empty
+        // Immediately issue next AR (id B) while rready=0 so FIFO fills and stays non-empty
         arid    <= 4'hB;
         araddr  <= 23'h000120;
         arlen   <= 8'd3;
         arvalid <= 1'b1;
+        @(posedge clk);
+        while (!arready) @(posedge clk);
+        arvalid <= 1'b0;
         repeat (40) @(posedge clk);
-        if (arready) begin
-            $display("FAIL T3: arready asserted while previous FIFO not drained!");
-            errs = errs + 1;
-        end
-        // Drain first burst (id A, 8 beats), keeping arvalid=1 for id B
+        // Drain first burst (id A, 8 beats) — RID must remain 4'hA despite id B already accepted
         rready <= 1'b1;
         i = 0;
         while (i < 8) begin
@@ -161,10 +161,7 @@ module tb_axi4_p0_regression;
                 i = i + 1;
             end
         end
-        // Now second burst (id B) should handshake and return 4 beats from 0x120 (word 8..11)
-        while (!arready) @(posedge clk);
-        @(posedge clk);
-        arvalid <= 1'b0;
+        // Second burst (id B) immediately follows with 4 beats from 0x120 (word 8..11)
         i = 0;
         while (i < 4) begin
             @(posedge clk);
@@ -177,7 +174,7 @@ module tb_axi4_p0_regression;
                 i = i + 1;
             end
         end
-        $display("PASS T3: back-to-back AR gated cleanly by arready (errs=%0d)", errs);
+        $display("PASS T3: back-to-back pipelined AR preserved RID & ordering (errs=%0d)", errs);
 
         // T4: Concurrent RAW (write 16 beats to 0x200; issue AR to 0x200 BEFORE bvalid returns)
         awid    <= 4'hC;

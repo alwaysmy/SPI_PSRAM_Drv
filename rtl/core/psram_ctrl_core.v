@@ -583,7 +583,11 @@ module psram_ctrl_core #(
                         done_latch <= 1'b1;
                     if (i_txn_err)
                         wr_txn_err_r <= 1'b1;
-                    if (i_wbyte_ready) begin
+                    if (i_txn_done && i_txn_err) begin
+                        // PHY 异常提前终止：立即收口进 S_WDONE 释放槽位并上报 wr_err，防止永久挂死
+                        o_wbyte_valid <= 1'b0;
+                        state         <= S_WDONE;
+                    end else if (i_wbyte_ready) begin
                         if (wsend_idx == (wslot_len[wsend_slot] - 1'b1)) begin
                             o_wbyte_valid <= 1'b0;
                             state         <= S_WDONE;
@@ -616,7 +620,11 @@ module psram_ctrl_core #(
                         done_latch <= 1'b1;
                     if (i_txn_err)
                         rd_txn_err_r <= 1'b1;
-                    if (i_rbyte_valid) begin
+                    if (i_txn_done && i_txn_err) begin
+                        // PHY 异常提前终止：立即进 S_RDONE 标记 rslot_err 并由 drain 补齐拍数，防止永久挂死
+                        o_rbyte_ready <= 1'b0;
+                        state         <= S_RDONE;
+                    end else if (i_rbyte_valid) begin
                         rcnt <= rcnt + 1'b1;
                         if (rcnt == (rslot_len[rrecv_slot] - 1'b1)) begin
                             o_rbyte_ready <= 1'b0;

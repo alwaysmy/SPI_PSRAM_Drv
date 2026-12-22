@@ -2,6 +2,20 @@
 
 记录各阶段架构演进、关键缺陷修复原因、资源占用与实板/仿真验证数据（硬件平台：`xc7a35tcsg325-2` + ESP-PSRAM64H 8 MiB + USB3 测试架）。
 
+## [v2.3 — AXI4 v3.0 流式 LUTRAM + 双槽满速重构] — 2026-12-22
+### AXI4 Wrapper v3.0 全面重构（`SPI_PSRAM_AXI4/psram_axi4_wrap.v` + `rtl/core/psram_ctrl_core.v`）
+- **解决全部审查硬伤与隐藏缺陷**：
+  - **消除二维 FF 阵列爆炸**：移除 v2.0 `q_word[0:7][0:WPW-1]` + `run_buf`（256B 下高达 ~18.7k FF），改为单写单读分布式 LUTRAM `wdata_ram`（1 word/clk 流式写入）+ 16 深段描述符 FIFO，写数据收集与 Core 推送彻底解耦并行；保留全 `WSTRB` 空洞免 RMW 拆段与 `WREADY` 不组合依赖 `WVALID` 的 AXI4 规范。
+  - **解锁 2-in-flight 读预取与 AW/B 流水**：4 深 `AR` 队列 + 独立 `rd_accept` 发射器 + `RFIFO`（LUTRAM）+ 8 深 `R` 回收描述符 FIFO，充分喂满 `psram_ctrl_core` 双读槽；4 深 `AW` 队列 + 保守 `B` 寄存输出（每段精确归属 `c_wr_done` / `c_wr_err`），取消事务间 PHY 排空等待。
+  - **消除跨通道死锁与边界隐患**：`EN_HAZARD_BARRIER` 升级为 5-bit 接受序号保序（仅年轻重叠事务等待更老事务，`WAR` 仅待更老 `AR` 登记进 Core 而不再依赖 `RREADY` 排空）；收紧非对齐首拍 `f_lane_mask` 屏蔽低位 lane；同步更新文件头 `WRAP` 注释；加固 `psram_ctrl_core.v` 在 PHY `i_txn_done && i_txn_err` 异常提前终止时立即收口释放槽位防挂死。
+- **验证与综合实测**：
+  - **ModelSim 9/9 套件全通过**（新增 `sim/tb/tb_axi4_b256_perf.v`，直连真实 `psram_phy_ddr` + `psram_qspi_model` @ 131.25 MHz / `BURST_BYTES=256`）：
+    - 4 KB 流水写：**`61.49 MB/s`**；4 KB 流水读：**`61.27 MB/s`**（`protocol_errs=0`）；
+    - VexRiscv 64B `WRAP` 全 16 偏移 + 随机反压、`RREADY=0` 下 `WAR` 非死锁（214 clk 返回 `BVALID`）、非对齐违规 `WSTRB` 保护全通过。
+  - **Vivado 2018.3 OOC 综合（`xc7a35tcsg325-2`, `BURST_BYTES=256`, `131.25 MHz`）**：
+    - `psram_axi4_wrap`（含 `u_core`）合计 **`3,169 LUT`**（2,713 Logic + 456 LUTRAM） / **`2,552 FF`**（其中 `u_core` 311 FF，wrapper 2,241 FF，相比 v2.0 256B 的 ~18.7k FF 下降 **86.4%**） / **`0 BRAM`** / **`0 DSP`**；
+    - **`WNS = +0.094 ns`**，**`WHS = +0.177 ns`**，`0 Errors / 0 Critical Warnings`，131.25 MHz 时序收敛。
+
 ## [v2.2 — `fast_131m_b256` + AXI4 Native `WRAP`] — 2026-12-22
 ### Track 1：AXI4 原生 `WRAP`（`2'b10`）突发与 ModelSim 自动化回归（`99adca8`）
 - **变更与原因**：

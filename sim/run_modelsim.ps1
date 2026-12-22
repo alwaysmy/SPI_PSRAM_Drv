@@ -110,6 +110,19 @@ $AllTests = @(
             "sim/tb/tb_scheme_b_perf.v"
         )
         Pass  = "SCHEME_B_PERF ALL PASS"
+    },
+    @{
+        Name  = "tb_axi4_b256_perf"
+        Top   = "tb_axi4_b256_perf"
+        Files = @(
+            "rtl/core/psram_ctrl_core.v",
+            "SPI_PSRAM_AXI4/psram_axi4_wrap.v",
+            "rtl/phy/qspi_io_ddr.v",
+            "rtl/phy/psram_phy_ddr.v",
+            "sim/model/psram_qspi_model.v",
+            "sim/tb/tb_axi4_b256_perf.v"
+        )
+        Pass  = "AXI4_B256_PERF ALL PASS"
     }
 )
 

@@ -1,14 +1,21 @@
 `timescale 1ns / 1ps
 //=============================================================================================
-// psram_axi4_wrap : AXI4 全双工存储端口封装（v2.0 轻量软核主存版）
+// psram_axi4_wrap : AXI4 全双工高性能存储端口封装（v3.0 流式 LUTRAM + 双槽并发版）
 //
-// AXI4 从机 -> psram_ctrl_core（可变长度 native 端口）：
-//  · 支持突发：INCR（2'b01），支持全宽突发、单拍 8/16/32-bit 窄访问、合法非对齐及多拍窄 INCR；
-//    WRAP/FIXED、非法 AxSIZE(>2)、越界/踩入保留区：不访问 core，规范返回 SLVERR
-//  · 严格遵循 AXI4 字节车道语义（bus-aligned base + lane），修复 v1 非对齐/窄传输地址错误
-//  · 保守写响应：BVALID 在整笔写段全部经 PHY 完成后给出，并汇总传播 PHY txn_err 至 BRESP
-//  · 跨层 RAW/WAR 一致性：EN_HAZARD_BARRIER=1 时对重叠写/读区间门控，配合 core ACCEPT_ORDER
-//  · rd_req 保持至 rd_accept；WLAST 提前/缺失均检测并回 SLVERR；锁定 DATA_WIDTH=32
+// AXI4 从机 -> psram_ctrl_core（可变长度 native 端口，双写槽 + 双读槽）：
+//  · 支持突发：INCR（2'b01）与合法 WRAP（2'b10，len∈{1,3,7,15} 且按 AxSIZE 对齐），
+//    支持全宽突发、单拍/多拍 8/16/32-bit 窄传输及合法非对齐访问；
+//    FIXED、非法 WRAP、非法 AxSIZE(>2)、越界/踩入保留区：不访问 core，规范返回 SLVERR
+//  · 流式 LUTRAM 数据通路（消除 v2 二维 FF 阵列）：
+//    写侧 1-word/clk 写入分布式 RAM + 段描述符 FIFO，写收集与 core 推送并行不互斥；
+//    支持 BURST_BYTES=32/64/128/256 且 FF 占用与 BURST_BYTES 基本无关
+//  · 读侧 2-in-flight 预取 + LUTRAM 读 FIFO：AR 队列与 core 请求发射、R 通道回收完全解耦，
+//    充分利用 psram_ctrl_core 双读槽，消除跨 chunk / 跨 AR 的 PHY 空窗
+//  · AW/B 流水 + 保守写响应：允许连续接收多笔 AW/W 并流式推入 core，同时每笔 BVALID
+//    仍严格在对应 AW 全部写段经 PHY 完成后给出，准确传播 PHY txn_err 至 BRESP
+//  · 无死锁跨层 RAW/WAR 保序（EN_HAZARD_BARRIER=1）：基于单调接受序号仅阻挡年轻重叠事务，
+//    WAR 仅等待更老 AR 完成 core 登记（不依赖 RREADY 排空），消除 RREADY 反压死锁
+//  · 严格遵循 AXI4 字节车道语义（含非对齐首拍低位 lane 屏蔽）与 WREADY/WVALID 解耦规则
 //=============================================================================================
 
 module psram_axi4_wrap #(
@@ -16,7 +23,7 @@ module psram_axi4_wrap #(
     parameter integer ADDR_WIDTH        = 23,                       // PSRAM 字节地址宽度（默认 8 MiB）
     parameter integer USER_ADDR_LIMIT   = (1 << ADDR_WIDTH) - 1024, // 用户可访问上限（默认留末尾 1 KB 保留区）
     parameter integer ID_WIDTH          = 4,
-    parameter integer BURST_BYTES       = 32,                       // core 单笔最大字节数（4 的倍数）
+    parameter integer BURST_BYTES       = 32,                       // core 单笔最大字节数（4 的倍数，支持至 256）
     parameter integer CLK_FREQ_MHZ      = 50,
     parameter integer CLK_FREQ_HZ       = 0,
     parameter integer INIT_US           = 150,
@@ -55,7 +62,7 @@ module psram_axi4_wrap #(
     input  wire                        arvalid,
     output wire                        arready,
     // ---- 读数据通道 ----
-    output reg  [ID_WIDTH-1:0]         rid,
+    output wire [ID_WIDTH-1:0]         rid,
     output wire [DATA_WIDTH-1:0]       rdata,
     output wire [1:0]                  rresp,
     output wire                        rlast,
@@ -86,11 +93,23 @@ module psram_axi4_wrap #(
     output wire                        qpi_mode
 );
 
-    localparam integer BPB   = DATA_WIDTH / 8;       // 4
-    localparam integer BPS   = 2;                    // log2(4)
-    localparam integer LEN_W = $clog2(BURST_BYTES + 1);
-    localparam [LEN_W-1:0] BB_W = BURST_BYTES[LEN_W-1:0];
+    localparam integer BPB         = DATA_WIDTH / 8;       // 4
+    localparam integer BPS         = 2;                    // log2(4)
+    localparam integer WPW         = BURST_BYTES / BPB;
+    localparam integer LEN_W       = $clog2(BURST_BYTES + 1);
+    localparam [LEN_W-1:0] BB_W    = BURST_BYTES[LEN_W-1:0];
     localparam [ADDR_WIDTH:0] USER_LIMIT_W = USER_ADDR_LIMIT[ADDR_WIDTH:0];
+
+    // 分布式 RAM 深度（2 的幂）：写侧 >= 2 个完整 burst，读侧 >= 4 个完整 burst
+    localparam integer WDATA_DEPTH = (WPW * 2 < 32) ? 32 : (WPW * 2);
+    localparam integer WDP_W       = $clog2(WDATA_DEPTH);
+    localparam integer RFIFO_DEPTH = (WPW * 4 < 32) ? 32 : (WPW * 4);
+    localparam integer RFP_W       = $clog2(RFIFO_DEPTH);
+
+    localparam integer AWQ_DEPTH   = 4;
+    localparam integer ARQ_DEPTH   = 4;
+    localparam integer SEG_DEPTH   = 16;
+    localparam integer RRET_DEPTH  = 8;
 
     localparam [1:0] RESP_OKAY   = 2'b00;
     localparam [1:0] RESP_SLVERR = 2'b10;
@@ -99,12 +118,12 @@ module psram_axi4_wrap #(
 
     initial begin
         if (DATA_WIDTH != 32) begin
-            $display("FATAL: psram_axi4_wrap v2 currently requires DATA_WIDTH=32 (got %0d)", DATA_WIDTH);
+            $display("FATAL: psram_axi4_wrap v3 currently requires DATA_WIDTH=32 (got %0d)", DATA_WIDTH);
             $finish;
         end
     end
 
-    // AXI4 地址对齐、WRAP 边界与下一拍地址计算（AW+1 位防回绕）
+    //================================================================-- AXI4 地址与车道辅助函数
     function [ADDR_WIDTH-1:0] f_align_addr(input [ADDR_WIDTH-1:0] a, input [2:0] sz);
         begin
             case (sz)
@@ -183,13 +202,18 @@ module psram_axi4_wrap #(
         end
     endfunction
 
+    // 严格 AXI4 字节车道掩码：对非对齐首拍屏蔽低于 addr[1:0] 的车道
     function [3:0] f_lane_mask(input [1:0] lane, input [2:0] sz);
+        reg [3:0] base_mask;
+        reg [3:0] unalign_mask;
         begin
             case (sz)
-                3'd0:    f_lane_mask = 4'b0001 << lane;
-                3'd1:    f_lane_mask = lane[1] ? 4'b1100 : 4'b0011;
-                default: f_lane_mask = 4'b1111;
+                3'd0:    base_mask = 4'b0001 << lane;
+                3'd1:    base_mask = lane[1] ? 4'b1100 : 4'b0011;
+                default: base_mask = 4'b1111;
             endcase
+            unalign_mask = 4'b1111 << lane;
+            f_lane_mask  = base_mask & unalign_mask;
         end
     endfunction
 
@@ -212,6 +236,70 @@ module psram_axi4_wrap #(
         begin
             tmp         = a + {{(ADDR_WIDTH-1){1'b0}}, 2'd3};
             f_ceil_word = {tmp[ADDR_WIDTH:2], 2'b00};
+        end
+    endfunction
+
+    function f_is_older(input [4:0] seq_a, input [4:0] seq_b);
+        reg [4:0] diff;
+        begin
+            diff       = seq_b - seq_a;
+            f_is_older = (diff != 5'd0) && !diff[4];
+        end
+    endfunction
+
+    function f_iv_overlap(
+        input [ADDR_WIDTH:0] s1, input [ADDR_WIDTH:0] e1,
+        input [ADDR_WIDTH:0] s2, input [ADDR_WIDTH:0] e2
+    );
+        begin
+            f_iv_overlap = (s1 < e2) && (s2 < e1);
+        end
+    endfunction
+
+    // 将 4-bit wstrb 解码为最多 2 个连续有效字节段，并把数据右对齐到低字节
+    // 返回打包向量：{has_r1(1), s1(2), l1(3), d1(32), has_r0(1), s0(2), l0(3), d0(32)} = 76 bit
+    function [75:0] f_split_strb(input [3:0] strb, input [31:0] din);
+        reg        h0, h1;
+        reg [1:0]  s0, s1;
+        reg [2:0]  l0, l1;
+        reg [31:0] d0, d1;
+        integer    idx;
+        reg        in_run;
+        reg [1:0]  run_idx;
+        reg [1:0]  cur_s;
+        reg [2:0]  cur_l;
+        reg [31:0] cur_d;
+        begin
+            h0 = 1'b0; s0 = 2'd0; l0 = 3'd0; d0 = 32'd0;
+            h1 = 1'b0; s1 = 2'd0; l1 = 3'd0; d1 = 32'd0;
+            in_run  = 1'b0;
+            run_idx = 2'd0;
+            cur_s   = 2'd0;
+            cur_l   = 3'd0;
+            cur_d   = 32'd0;
+            for (idx = 0; idx < 4; idx = idx + 1) begin
+                if (strb[idx]) begin
+                    if (!in_run) begin
+                        in_run = 1'b1;
+                        cur_s  = idx[1:0];
+                        cur_l  = 3'd1;
+                        cur_d  = {24'd0, din[8*idx +: 8]};
+                    end else begin
+                        cur_d[8*cur_l[1:0] +: 8] = din[8*idx +: 8];
+                        cur_l = cur_l + 3'd1;
+                    end
+                    if ((idx == 3) || !strb[idx + 1]) begin
+                        if (run_idx == 2'd0) begin
+                            h0 = 1'b1; s0 = cur_s; l0 = cur_l; d0 = cur_d;
+                        end else begin
+                            h1 = 1'b1; s1 = cur_s; l1 = cur_l; d1 = cur_d;
+                        end
+                        run_idx = run_idx + 2'd1;
+                        in_run  = 1'b0;
+                    end
+                end
+            end
+            f_split_strb = {h1, s1, l1, d1, h0, s0, l0, d0};
         end
     endfunction
 
@@ -253,75 +341,45 @@ module psram_axi4_wrap #(
         .o_qpi_mode(qpi_mode)
     );
 
-    //================================================================-- 跨通道状态与重叠区间判定
-    localparam [2:0] W_ACCEPT    = 3'd0,
-                     W_DATA      = 3'd1,
-                     W_PUSH      = 3'd2,
-                     W_WAIT_DONE = 3'd3,
-                     W_BRESP     = 3'd4,
-                     W_BAD       = 3'd5;
-    reg [2:0] wst;
+    //================================================================-- 全局事务接受顺序号
+    reg [4:0] tx_seq;
+    wire      aw_fire = awvalid && awready;
+    wire      ar_fire = arvalid && arready;
 
-    localparam [2:0] R_ACCEPT  = 3'd0,
-                     R_CHECK   = 3'd1,
-                     R_REQ     = 3'd2,
-                     R_WAITA   = 3'd3,
-                     R_COLLECT = 3'd4,
-                     R_BAD     = 3'd5;
-    reg [2:0] rd_st;
-
-    reg [ADDR_WIDTH:0] aw_iv_start_r, aw_iv_end_r;
-    reg [ADDR_WIDTH:0] ar_iv_start_r, ar_iv_end_r;
-
-    wire wr_rd_overlap  = (aw_iv_start_r < ar_iv_end_r) && (ar_iv_start_r < aw_iv_end_r);
-    wire wr_unpushed    = (wst == W_DATA) || (wst == W_PUSH);
-    wire rd_in_progress = (rd_st == R_REQ) || (rd_st == R_WAITA) || (rd_st == R_COLLECT);
-    wire raw_hold       = (EN_HAZARD_BARRIER != 0) && wr_unpushed    && wr_rd_overlap;
-    wire war_hold       = (EN_HAZARD_BARRIER != 0) && rd_in_progress && wr_rd_overlap;
-
-    //================================================================-- 写通道
-    localparam integer QDEPTH = 8;
-    localparam integer WPW    = BURST_BYTES / BPB;
-
-    reg [ID_WIDTH-1:0]   awid_q;
-    reg [1:0]            awresp_q;
-    reg [ADDR_WIDTH-1:0] awaddr_q;
-    reg [2:0]            awsize_q;
-    reg                  aw_is_wrap_q;
-    reg [ADDR_WIDTH-1:0] aw_wrap_base_q;
-    reg [ADDR_WIDTH:0]   aw_wrap_end_q;
-    reg [8:0]            awbeats_left;
-
-    reg [ADDR_WIDTH-1:0] q_addr  [0:QDEPTH-1];
-    reg [LEN_W-1:0]      q_len   [0:QDEPTH-1];
-    reg [DATA_WIDTH-1:0] q_word  [0:QDEPTH-1][0:WPW-1];
-    reg [3:0]            qcnt, qh, qw;
-
-    reg [7:0]            run_buf [0:BURST_BYTES-1];
-    reg [LEN_W-1:0]      run_len;
-    reg [ADDR_WIDTH-1:0] run_addr;
-
-    reg [7:0]            push_cnt;
-    reg                  push_active;
-    reg [LEN_W-1:0]      cur_len;
-    reg                  final_push;
-    reg [1:0]            wr_inflight;
-    reg                  wr_err_acc;
-
-    reg [LEN_W-1:0]      rl;
-    reg [ADDR_WIDTH-1:0] ra;
-    reg [DATA_WIDTH-1:0] gw;
-    reg [2:0]            gs;
-    reg [3:0]            qi;
-    integer              gi, k;
-
-    function [DATA_WIDTH-1:0] word_of(input integer idx);
-        integer g;
-        begin
-            for (g = 0; g < BPB; g = g + 1)
-                word_of[8*g +: 8] = run_buf[idx*BPB + g];
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            tx_seq <= 5'd0;
+        end else if (aw_fire && ar_fire) begin
+            tx_seq <= tx_seq + 5'd2;
+        end else if (aw_fire || ar_fire) begin
+            tx_seq <= tx_seq + 5'd1;
         end
-    endfunction
+    end
+
+    //================================================================-- 写通道：AWQ + W 流式收集 + LUTRAM + Core 推送 + B 流水
+    reg [2:0]            aw_wr_ptr;   // AXI AW 写入指针
+    reg [2:0]            aw_col_ptr;  // W 收集器当前处理指针
+    reg [2:0]            aw_ret_ptr;  // PHY 完成回收指针（b_valid 界限）
+    reg [2:0]            aw_out_ptr;  // AXI B 输出指针
+
+    reg [ID_WIDTH-1:0]   awq_id            [0:AWQ_DEPTH-1];
+    reg [ADDR_WIDTH-1:0] awq_addr          [0:AWQ_DEPTH-1];
+    reg [7:0]            awq_len           [0:AWQ_DEPTH-1];
+    reg [2:0]            awq_size          [0:AWQ_DEPTH-1];
+    reg                  awq_is_wrap       [0:AWQ_DEPTH-1];
+    reg [ADDR_WIDTH-1:0] awq_wbase         [0:AWQ_DEPTH-1];
+    reg [ADDR_WIDTH:0]   awq_wend          [0:AWQ_DEPTH-1];
+    reg [ADDR_WIDTH:0]   awq_iv_s          [0:AWQ_DEPTH-1];
+    reg [ADDR_WIDTH:0]   awq_iv_e          [0:AWQ_DEPTH-1];
+    reg [4:0]            awq_seq           [0:AWQ_DEPTH-1];
+    reg                  awq_bad           [0:AWQ_DEPTH-1];
+    reg                  awq_err           [0:AWQ_DEPTH-1];
+    reg                  awq_col_done      [0:AWQ_DEPTH-1];
+    reg [9:0]            awq_segs_rem      [0:AWQ_DEPTH-1];
+    reg [9:0]            awq_segs_unpushed [0:AWQ_DEPTH-1];
+
+    wire [2:0]           aw_used = aw_wr_ptr - aw_out_ptr;
+    assign awready = init_done && (aw_used < 3'd4);
 
     wire                  aw_is_wrap_w   = (awburst == BURST_WRAP);
     wire [ADDR_WIDTH-1:0] aw_wrap_base_w = f_wrap_base(awaddr, awlen, awsize);
@@ -330,256 +388,209 @@ module psram_axi4_wrap #(
     wire                  aw_ok_w        = (awsize <= 3'd2) && (aw_end_w <= USER_LIMIT_W) &&
                                            ((awburst == BURST_INCR) ||
                                             (aw_is_wrap_w && f_is_wrap_len(awlen) && f_is_aligned(awaddr, awsize)));
-    wire [ADDR_WIDTH-1:0] w_word_base    = {awaddr_q[ADDR_WIDTH-1:2], 2'b00};
-    wire [3:0]            wstrb_eff      = wstrb & f_lane_mask(awaddr_q[1:0], awsize_q);
-    wire                  w_push_fin     = (wst == W_PUSH) && push_active && c_wr_ready && ((push_cnt * BPB) >= cur_len);
 
-    assign awready = (wst == W_ACCEPT) && init_done;
-    assign wready  = (wst == W_BAD) || ((wst == W_DATA) && (qcnt <= QDEPTH - 4));
+    // ---- 写数据 LUTRAM（单写单读）----
+    (* ram_style = "distributed" *) reg [DATA_WIDTH-1:0] wdata_ram [0:WDATA_DEPTH-1];
+    reg [WDP_W:0]        wd_wr_ptr, wd_rd_ptr;
+    wire [WDP_W:0]       wd_occ  = wd_wr_ptr - wd_rd_ptr;
+    wire                 wd_full = (wd_occ == WDATA_DEPTH[WDP_W:0]);
 
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            wst            <= W_ACCEPT;
-            bid            <= {ID_WIDTH{1'b0}};
-            bresp          <= RESP_OKAY;
-            bvalid         <= 1'b0;
-            awid_q         <= {ID_WIDTH{1'b0}};
-            awaddr_q       <= {ADDR_WIDTH{1'b0}};
-            awsize_q       <= 3'd2;
-            aw_is_wrap_q   <= 1'b0;
-            aw_wrap_base_q <= {ADDR_WIDTH{1'b0}};
-            aw_wrap_end_q  <= {(ADDR_WIDTH+1){1'b0}};
-            awbeats_left   <= 9'd0;
-            awresp_q       <= RESP_OKAY;
-            aw_iv_start_r  <= {(ADDR_WIDTH+1){1'b0}};
-            aw_iv_end_r    <= {(ADDR_WIDTH+1){1'b0}};
-            qcnt           <= 4'd0; qh <= 4'd0; qw <= 4'd0;
-            run_len        <= {LEN_W{1'b0}};
-            run_addr       <= {ADDR_WIDTH{1'b0}};
-            final_push     <= 1'b0;
-            push_cnt       <= 8'd0;
-            push_active    <= 1'b0;
-            cur_len        <= {LEN_W{1'b0}};
-            wr_inflight    <= 2'd0;
-            wr_err_acc     <= 1'b0;
-            c_wr_valid     <= 1'b0;
-            c_wr_data      <= {DATA_WIDTH{1'b0}};
-            c_wr_addr      <= {ADDR_WIDTH{1'b0}};
-            c_wr_len       <= {LEN_W{1'b0}};
-        end else begin
-            // 跟踪 core 在飞写段计数与 PHY 错误累计
-            if (w_push_fin && !c_wr_done)
-                wr_inflight <= wr_inflight + 2'd1;
-            else if (!w_push_fin && c_wr_done && (wr_inflight != 2'd0))
-                wr_inflight <= wr_inflight - 2'd1;
+    reg                  wd_ram_we;
+    reg [DATA_WIDTH-1:0] wd_ram_din;
 
-            if (c_wr_done && c_wr_err)
-                wr_err_acc <= 1'b1;
+    always @(posedge clk) begin
+        if (wd_ram_we)
+            wdata_ram[wd_wr_ptr[WDP_W-1:0]] <= wd_ram_din;
+    end
+    wire [DATA_WIDTH-1:0] wdata_ram_rd = wdata_ram[wd_rd_ptr[WDP_W-1:0]];
 
-            case (wst)
-                W_ACCEPT: begin
-                    run_len <= {LEN_W{1'b0}};
-                    if (awvalid && init_done) begin
-                        awid_q         <= awid;
-                        awaddr_q       <= awaddr;
-                        awsize_q       <= awsize;
-                        aw_is_wrap_q   <= aw_is_wrap_w;
-                        aw_wrap_base_q <= aw_wrap_base_w;
-                        aw_wrap_end_q  <= aw_wrap_end_w;
-                        awbeats_left   <= {1'b0, awlen} + 9'd1;
-                        aw_iv_start_r  <= aw_is_wrap_w
-                                          ? {1'b0, {aw_wrap_base_w[ADDR_WIDTH-1:2], 2'b00}}
-                                          : {1'b0, {awaddr[ADDR_WIDTH-1:2], 2'b00}};
-                        aw_iv_end_r    <= f_ceil_word(aw_end_w);
-                        awresp_q       <= aw_ok_w ? RESP_OKAY : RESP_SLVERR;
-                        wr_err_acc     <= 1'b0;
-                        final_push     <= 1'b0;
-                        qcnt           <= 4'd0; qh <= 4'd0; qw <= 4'd0;
-                        wst            <= aw_ok_w ? W_DATA : W_BAD;
+    // ---- 写段描述符 FIFO ----
+    reg [ADDR_WIDTH-1:0] seg_addr    [0:SEG_DEPTH-1];
+    reg [LEN_W-1:0]      seg_len     [0:SEG_DEPTH-1];
+    reg [1:0]            seg_aw_slot [0:SEG_DEPTH-1];
+    reg [4:0]            seg_wr_ptr, seg_rd_ptr;
+    wire                 seg_empty = (seg_wr_ptr == seg_rd_ptr);
+    wire                 seg_full  = ((seg_wr_ptr - seg_rd_ptr) == SEG_DEPTH[4:0]);
+
+    // ---- 在飞写段归属 FIFO（对齐 core 2 写槽，精确归属每拍 c_wr_done）----
+    reg [1:0]            inf_aw_slot [0:3];
+    reg [2:0]            inf_wr_ptr, inf_rd_ptr;
+    wire [1:0]           done_aw_slot = inf_aw_slot[inf_rd_ptr[1:0]];
+
+    // ---- W 收集器寄存器 ----
+    reg                  col_loaded;
+    reg [ADDR_WIDTH-1:0] col_addr;
+    reg [2:0]            col_size;
+    reg                  col_is_wrap;
+    reg [ADDR_WIDTH-1:0] col_wbase;
+    reg [ADDR_WIDTH:0]   col_wend;
+    reg [8:0]            col_beats_left;
+    reg                  col_bad;
+
+    reg [ADDR_WIDTH-1:0] run_addr;
+    reg [LEN_W-1:0]      run_len;
+
+    // 1-beat 挂起缓存（run_len 非空遇非快路径拍时先 flush run 再拆此拍，保证 wready 不依赖 wvalid）
+    reg                  pend_valid;
+    reg [DATA_WIDTH-1:0] pend_data;
+    reg [3:0]            pend_strb;
+    reg [ADDR_WIDTH-1:0] pend_wbase;
+    reg                  pend_last;
+
+    // 2-run 拆分第二段挂起缓存
+    reg                  split_pend;
+    reg [ADDR_WIDTH-1:0] split_addr;
+    reg [LEN_W-1:0]      split_len;
+    reg [DATA_WIDTH-1:0] split_data;
+    reg                  split_last;
+
+    wire [1:0]            col_slot    = aw_col_ptr[1:0];
+    wire [ADDR_WIDTH-1:0] col_wbase_w = {col_addr[ADDR_WIDTH-1:2], 2'b00};
+    wire [3:0]            wstrb_eff   = wstrb & f_lane_mask(col_addr[1:0], col_size);
+    wire                  is_fast_w   = (&wstrb_eff) && (col_size == 3'd2) && (col_addr[1:0] == 2'b00);
+
+    // 严格 AXI4：wready 仅依赖寄存状态，不组合依赖 wvalid
+    assign wready = col_loaded && (
+                        col_bad ||
+                        (!pend_valid && !split_pend && !seg_full && !wd_full)
+                    );
+
+    // 组合预计算收集器单拍动作（保证 wdata_ram / seg_fifo 每拍至多 1 次写入）
+    reg                  seg_enq_v;
+    reg [ADDR_WIDTH-1:0] seg_enq_addr;
+    reg [LEN_W-1:0]      seg_enq_len;
+    reg [WDP_W:0]        wd_wr_next;
+    reg                  col_finish_now;
+    reg                  col_set_bad;
+
+    // 辅助展开变量
+    reg [75:0]           sp_res;
+    reg                  sp_h0, sp_h1;
+    reg [1:0]            sp_s0, sp_s1;
+    reg [2:0]            sp_l0, sp_l1;
+    reg [31:0]           sp_d0, sp_d1;
+    reg [LEN_W-1:0]      fast_nlen;
+    reg [ADDR_WIDTH-1:0] fast_naddr;
+    reg                  fast_close;
+
+    always @(*) begin
+        wd_ram_we      = 1'b0;
+        wd_ram_din     = {DATA_WIDTH{1'b0}};
+        wd_wr_next     = wd_wr_ptr;
+        seg_enq_v      = 1'b0;
+        seg_enq_addr   = {ADDR_WIDTH{1'b0}};
+        seg_enq_len    = {LEN_W{1'b0}};
+        col_finish_now = 1'b0;
+        col_set_bad    = 1'b0;
+
+        sp_res = 76'd0;
+        sp_h0 = 1'b0; sp_s0 = 2'd0; sp_l0 = 3'd0; sp_d0 = 32'd0;
+        sp_h1 = 1'b0; sp_s1 = 2'd0; sp_l1 = 3'd0; sp_d1 = 32'd0;
+        fast_nlen  = {LEN_W{1'b0}};
+        fast_naddr = {ADDR_WIDTH{1'b0}};
+        fast_close = 1'b0;
+
+        if (col_loaded) begin
+            if (col_bad) begin
+                if (wvalid && wready && (wlast || (col_beats_left == 9'd1)))
+                    col_finish_now = 1'b1;
+            end else if (split_pend) begin
+                if (!seg_full && !wd_full) begin
+                    wd_ram_we      = 1'b1;
+                    wd_ram_din     = split_data;
+                    wd_wr_next     = wd_wr_ptr + {{WDP_W{1'b0}}, 1'b1};
+                    seg_enq_v      = 1'b1;
+                    seg_enq_addr   = split_addr;
+                    seg_enq_len    = split_len;
+                    col_finish_now = split_last;
+                end
+            end else if (pend_valid) begin
+                sp_res = f_split_strb(pend_strb, pend_data);
+                {sp_h1, sp_s1, sp_l1, sp_d1, sp_h0, sp_s0, sp_l0, sp_d0} = sp_res;
+                if (!sp_h0) begin
+                    col_finish_now = pend_last;
+                end else if (!seg_full && !wd_full) begin
+                    wd_ram_we      = 1'b1;
+                    wd_ram_din     = sp_d0;
+                    wd_wr_next     = wd_wr_ptr + {{WDP_W{1'b0}}, 1'b1};
+                    seg_enq_v      = 1'b1;
+                    seg_enq_addr   = pend_wbase + {{(ADDR_WIDTH-2){1'b0}}, sp_s0};
+                    seg_enq_len    = {{(LEN_W-3){1'b0}}, sp_l0};
+                    col_finish_now = pend_last && !sp_h1;
+                end
+            end else if (wvalid && wready) begin
+                if (((col_beats_left > 9'd1) && wlast) || ((col_beats_left == 9'd1) && !wlast)) begin
+                    // WLAST 提前或末拍缺失：回退未提交 run 的 RAM 指针，标记 SLVERR 并结束收集
+                    wd_wr_next     = wd_wr_ptr - {{(WDP_W+1-(LEN_W-2)){1'b0}}, run_len[LEN_W-1:2]};
+                    col_set_bad    = 1'b1;
+                    col_finish_now = 1'b1;
+                end else if (is_fast_w) begin
+                    wd_ram_we  = 1'b1;
+                    wd_ram_din = wdata;
+                    wd_wr_next = wd_wr_ptr + {{WDP_W{1'b0}}, 1'b1};
+                    fast_naddr = (run_len == {LEN_W{1'b0}}) ? col_wbase_w : run_addr;
+                    fast_nlen  = run_len + BPB[LEN_W-1:0];
+                    fast_close = (fast_nlen == BB_W) ||
+                                 (col_beats_left == 9'd1) ||
+                                 (col_is_wrap && (({1'b0, col_wbase_w} + {{(ADDR_WIDTH-2){1'b0}}, 3'd4}) == col_wend));
+                    if (fast_close) begin
+                        seg_enq_v    = 1'b1;
+                        seg_enq_addr = fast_naddr;
+                        seg_enq_len  = fast_nlen;
+                    end
+                    col_finish_now = (col_beats_left == 9'd1);
+                end else if (run_len != {LEN_W{1'b0}}) begin
+                    // 已有未提交连续段且遇非快路径拍：本拍先 flush run，把新拍存入 pend 下一拍拆
+                    seg_enq_v    = 1'b1;
+                    seg_enq_addr = run_addr;
+                    seg_enq_len  = run_len;
+                end else begin
+                    // run_len == 0 且非快路径拍：直接按 wstrb_eff 拆分
+                    sp_res = f_split_strb(wstrb_eff, wdata);
+                    {sp_h1, sp_s1, sp_l1, sp_d1, sp_h0, sp_s0, sp_l0, sp_d0} = sp_res;
+                    if (!sp_h0) begin
+                        col_finish_now = (col_beats_left == 9'd1);
+                    end else begin
+                        wd_ram_we      = 1'b1;
+                        wd_ram_din     = sp_d0;
+                        wd_wr_next     = wd_wr_ptr + {{WDP_W{1'b0}}, 1'b1};
+                        seg_enq_v      = 1'b1;
+                        seg_enq_addr   = col_wbase_w + {{(ADDR_WIDTH-2){1'b0}}, sp_s0};
+                        seg_enq_len    = {{(LEN_W-3){1'b0}}, sp_l0};
+                        col_finish_now = (col_beats_left == 9'd1) && !sp_h1;
                     end
                 end
-
-                W_DATA: begin
-                    if (wvalid && (qcnt <= QDEPTH - 4)) begin
-                        if ((awbeats_left > 9'd1) && wlast) begin
-                            // WLAST 提前到达：协议违例，回 SLVERR 并停止继续收 W
-                            awresp_q   <= RESP_SLVERR;
-                            run_len    <= {LEN_W{1'b0}};
-                            qcnt       <= 4'd0; qh <= 4'd0; qw <= 4'd0;
-                            final_push <= 1'b1;
-                            wst        <= W_WAIT_DONE;
-                        end else if ((awbeats_left == 9'd1) && !wlast) begin
-                            // 末拍缺失 WLAST：协议违例，直接回 SLVERR 避免挂死
-                            awresp_q   <= RESP_SLVERR;
-                            run_len    <= {LEN_W{1'b0}};
-                            qcnt       <= 4'd0; qh <= 4'd0; qw <= 4'd0;
-                            final_push <= 1'b1;
-                            wst        <= W_WAIT_DONE;
-                        end else begin
-                            rl = run_len;
-                            ra = run_addr;
-                            qi = qw;
-
-                            // 仅字对齐 + 全宽 + 全 strb 走连续合并快路径；地址不连续（含 WRAP 回绕）先 flush
-                            if ((&wstrb_eff) && (awsize_q == 3'd2) && (awaddr_q[1:0] == 2'b00)) begin
-                                if ((rl != 0) && ({1'b0, w_word_base} != ({1'b0, ra} + {{(ADDR_WIDTH+1-LEN_W){1'b0}}, rl}))) begin
-                                    q_addr[qi[2:0]] <= ra;
-                                    q_len [qi[2:0]] <= rl;
-                                    for (k = 0; k < WPW; k = k + 1)
-                                        q_word[qi[2:0]][k] <= word_of(k);
-                                    qi = qi + 1'b1;
-                                    rl = 0;
-                                end
-                                if (rl == 0)
-                                    ra = w_word_base;
-                                for (gi = 0; gi < BPB; gi = gi + 1)
-                                    run_buf[rl + gi] = wdata[8*gi +: 8];
-                                rl = rl + BPB;
-                                if (rl == BURST_BYTES) begin
-                                    q_addr[qi[2:0]] <= ra;
-                                    q_len [qi[2:0]] <= BB_W;
-                                    for (k = 0; k < WPW; k = k + 1)
-                                        q_word[qi[2:0]][k] <= word_of(k);
-                                    qi = qi + 1'b1;
-                                    rl = 0;
-                                    ra = ra + BURST_BYTES;
-                                end
-                            end else begin
-                                // 部分 strb / 窄传输 / 非对齐：先冲 run，再按总线对齐基址 + lane 拆组
-                                if (rl != 0) begin
-                                    q_addr[qi[2:0]] <= ra;
-                                    q_len [qi[2:0]] <= rl;
-                                    for (k = 0; k < WPW; k = k + 1)
-                                        q_word[qi[2:0]][k] <= word_of(k);
-                                    qi = qi + 1'b1;
-                                    rl = 0;
-                                end
-                                gs = 0;
-                                gw = {DATA_WIDTH{1'b0}};
-                                for (gi = 0; gi < BPB; gi = gi + 1) begin
-                                    if (wstrb_eff[gi]) begin
-                                        if (gi == 0 || !wstrb_eff[gi-1])
-                                            gs = gi;
-                                        gw[8*(gi-gs) +: 8] = wdata[8*gi +: 8];
-                                        if (gi == BPB-1 || !wstrb_eff[gi+1]) begin
-                                            q_addr[qi[2:0]]    <= w_word_base + gs;
-                                            q_len [qi[2:0]]    <= (gi - gs + 1);
-                                            q_word[qi[2:0]][0] <= gw;
-                                            qi = qi + 1'b1;
-                                            gw = {DATA_WIDTH{1'b0}};
-                                        end
-                                    end
-                                end
-                            end
-
-                            if (awbeats_left == 9'd1) begin
-                                final_push <= 1'b1;
-                                if (rl != 0) begin
-                                    q_addr[qi[2:0]] <= ra;
-                                    q_len [qi[2:0]] <= rl;
-                                    for (k = 0; k < WPW; k = k + 1)
-                                        q_word[qi[2:0]][k] <= word_of(k);
-                                    qi = qi + 1'b1;
-                                    rl = 0;
-                                end
-                            end
-
-                            run_len      <= rl;
-                            run_addr     <= ra;
-                            awaddr_q     <= f_next_addr(awaddr_q, awsize_q, aw_is_wrap_q, aw_wrap_base_q, aw_wrap_end_q);
-                            awbeats_left <= awbeats_left - 9'd1;
-                            qw           <= qi;
-                            qcnt         <= qcnt + (qi - qw);
-
-                            if ((awbeats_left == 9'd1) || ((qcnt + (qi - qw)) > QDEPTH - 4))
-                                wst <= W_PUSH;
-                        end
-                    end else if (qcnt > QDEPTH - 4) begin
-                        wst <= W_PUSH;
-                    end
-                end
-
-                W_PUSH: begin
-                    if (!push_active) begin
-                        if ((qcnt == 4'd0) && final_push) begin
-                            wst <= W_WAIT_DONE;
-                        end else if ((qcnt != 4'd0) && c_wr_ready && !war_hold) begin
-                            c_wr_addr   <= q_addr[qh[2:0]];
-                            c_wr_len    <= q_len[qh[2:0]];
-                            c_wr_data   <= q_word[qh[2:0]][0];
-                            c_wr_valid  <= 1'b1;
-                            cur_len     <= q_len[qh[2:0]];
-                            push_cnt    <= 8'd1;
-                            push_active <= 1'b1;
-                        end
-                    end else if (c_wr_ready) begin
-                        if ((push_cnt * BPB) >= cur_len) begin
-                            c_wr_valid  <= 1'b0;
-                            qh          <= qh + 1'b1;
-                            qcnt        <= qcnt - 1'b1;
-                            push_active <= 1'b0;
-                            if (final_push && (qcnt == 4'd1))
-                                wst <= W_WAIT_DONE;
-                            else if (qcnt != 4'd1)
-                                wst <= W_PUSH;
-                            else
-                                wst <= W_DATA;
-                        end else begin
-                            c_wr_data  <= q_word[qh[2:0]][push_cnt];
-                            c_wr_valid <= 1'b1;
-                            push_cnt   <= push_cnt + 1'b1;
-                        end
-                    end
-                end
-
-                W_WAIT_DONE: begin
-                    // 等所有已提交写段经 PHY 实际完成后再给保守 B 响应
-                    if (wr_inflight == 2'd0) begin
-                        bid    <= awid_q;
-                        bresp  <= ((awresp_q != RESP_OKAY) || wr_err_acc) ? RESP_SLVERR : RESP_OKAY;
-                        bvalid <= 1'b1;
-                        wst    <= W_BRESP;
-                    end
-                end
-
-                W_BRESP: begin
-                    if (bready) begin
-                        bvalid <= 1'b0;
-                        wst    <= W_ACCEPT;
-                    end
-                end
-
-                W_BAD: begin
-                    if (wvalid && wlast) begin
-                        awresp_q <= RESP_SLVERR;
-                        wst      <= W_WAIT_DONE;
-                    end
-                end
-
-                default: wst <= W_ACCEPT;
-            endcase
+            end
         end
     end
 
-    //================================================================-- 读通道
-    reg [ID_WIDTH-1:0]   arid_q;
-    reg [ADDR_WIDTH-1:0] araddr_q;
-    reg [2:0]            arsize_q;
-    reg                  ar_is_wrap_q;
-    reg [ADDR_WIDTH-1:0] ar_wrap_base_q;
-    reg [ADDR_WIDTH:0]   ar_wrap_end_q;
-    reg                  r_fast_path;
-    reg [8:0]            rbeats_left;    // 剩余 AXI R 拍
-    reg [8:0]            rbeats_rem;     // 剩余未向 core 请求的拍数
-    reg [8:0]            rchunk_beats;
-    reg [8:0]            rcoll_cnt;
+    // ---- Core 写推送器（与 W 收集器完全并行）----
+    reg                  push_active;
+    reg [LEN_W-1:0]      push_cur_len;
+    reg [1:0]            push_aw_slot;
+    reg [7:0]            push_cnt;
 
-    // 8 深同步 FIFO（core 读流出 -> AXI R），附带每拍 PHY 错误标志
-    reg [DATA_WIDTH-1:0] rfifo     [0:7];
-    reg                  rfifo_err [0:7];
-    reg [3:0]            fw, fr;
-    wire                 f_empty = (fw == fr);
-    wire                 f_full  = (fw[2:0] == fr[2:0]) && (fw[3] != fr[3]);
+    wire [1:0]           seg_head_aw = seg_aw_slot[seg_rd_ptr[3:0]];
+    wire                 w_push_fin  = push_active && c_wr_ready && (({1'b0, push_cnt} * BPB) >= {1'b0, push_cur_len});
+
+    //================================================================-- 读通道：ARQ + 2-in-flight 发射 + LUTRAM RFIFO + R 回收
+    reg [2:0]            ar_wr_ptr;   // AXI AR 写入指针
+    reg [2:0]            ar_iss_ptr;  // Core 读发射指针
+
+    reg [ID_WIDTH-1:0]   arq_id      [0:ARQ_DEPTH-1];
+    reg [ADDR_WIDTH-1:0] arq_addr    [0:ARQ_DEPTH-1];
+    reg [7:0]            arq_len     [0:ARQ_DEPTH-1];
+    reg [2:0]            arq_size    [0:ARQ_DEPTH-1];
+    reg                  arq_is_wrap [0:ARQ_DEPTH-1];
+    reg [ADDR_WIDTH-1:0] arq_wbase   [0:ARQ_DEPTH-1];
+    reg [ADDR_WIDTH:0]   arq_wend    [0:ARQ_DEPTH-1];
+    reg [ADDR_WIDTH:0]   arq_iv_s    [0:ARQ_DEPTH-1];
+    reg [ADDR_WIDTH:0]   arq_iv_e    [0:ARQ_DEPTH-1];
+    reg [4:0]            arq_seq     [0:ARQ_DEPTH-1];
+    reg                  arq_ok      [0:ARQ_DEPTH-1];
+
+    wire [2:0]           ar_used = ar_wr_ptr - ar_iss_ptr;
+    assign arready = init_done && (ar_used < 3'd4);
 
     wire                  ar_is_wrap_w   = (arburst == BURST_WRAP);
     wire [ADDR_WIDTH-1:0] ar_wrap_base_w = f_wrap_base(araddr, arlen, arsize);
@@ -589,135 +600,497 @@ module psram_axi4_wrap #(
                                            ((arburst == BURST_INCR) ||
                                             (ar_is_wrap_w && f_is_wrap_len(arlen) && f_is_aligned(araddr, arsize)));
 
-    wire [ADDR_WIDTH:0]   r_bytes_to_wrap  = ar_wrap_end_q - {1'b0, araddr_q};
-    wire [8:0]            r_beats_to_wrap  = (r_bytes_to_wrap[ADDR_WIDTH:2] > {{(ADDR_WIDTH-10){1'b0}}, 9'd256})
-                                             ? 9'd256 : r_bytes_to_wrap[10:2];
-    wire [8:0]            fast_chunk_lim1  = (rbeats_rem > WPW[8:0]) ? WPW[8:0] : rbeats_rem;
-    wire [8:0]            fast_chunk_beats = (ar_is_wrap_q && (fast_chunk_lim1 > r_beats_to_wrap))
-                                             ? r_beats_to_wrap : fast_chunk_lim1;
-    wire [ADDR_WIDTH:0]   r_next_fast_ext  = {1'b0, araddr_q} + {{(ADDR_WIDTH-10){1'b0}}, rchunk_beats, 2'b00};
+    // ---- 读数据 LUTRAM FIFO（core 流出 -> AXI R）----
+    (* ram_style = "distributed" *) reg [DATA_WIDTH-1:0] rfifo_data [0:RFIFO_DEPTH-1];
+    (* ram_style = "distributed" *) reg                  rfifo_err  [0:RFIFO_DEPTH-1];
+    reg [RFP_W:0]        rf_wr_ptr, rf_rd_ptr;
+    wire                 rfifo_empty = (rf_wr_ptr == rf_rd_ptr);
+    wire                 rfifo_full  = ((rf_wr_ptr - rf_rd_ptr) == RFIFO_DEPTH[RFP_W:0]);
 
-    assign c_rd_ready = !f_full;
-    assign arready    = (rd_st == R_ACCEPT) && init_done && (rbeats_left == 9'd0) && f_empty;
-    assign rvalid     = (rd_st == R_BAD) || (!f_empty);
-    assign rdata      = (rd_st == R_BAD) ? {DATA_WIDTH{1'b0}} : rfifo[fr[2:0]];
-    assign rresp      = (rd_st == R_BAD) ? RESP_SLVERR :
-                        (rfifo_err[fr[2:0]] ? RESP_SLVERR : RESP_OKAY);
-    assign rlast      = rvalid && (rbeats_left == 9'd1);
+    assign c_rd_ready = !rfifo_full;
+    wire rfifo_we     = c_rd_valid_ && !rfifo_full;
 
+    always @(posedge clk) begin
+        if (rfifo_we) begin
+            rfifo_data[rf_wr_ptr[RFP_W-1:0]] <= c_rd_data;
+            rfifo_err [rf_wr_ptr[RFP_W-1:0]] <= c_rd_err;
+        end
+    end
+    wire [DATA_WIDTH-1:0] rfifo_rd_data = rfifo_data[rf_rd_ptr[RFP_W-1:0]];
+    wire                  rfifo_rd_err  = rfifo_err [rf_rd_ptr[RFP_W-1:0]];
+
+    // ---- R 回收描述符 FIFO（按发射顺序携带 RID/拍数/RLAST/SLVERR）----
+    reg [ID_WIDTH-1:0]   rr_id       [0:RRET_DEPTH-1];
+    reg [8:0]            rr_beats    [0:RRET_DEPTH-1];
+    reg                  rr_last_chk [0:RRET_DEPTH-1];
+    reg                  rr_bad      [0:RRET_DEPTH-1];
+    reg [3:0]            rr_wr_ptr, rr_rd_ptr;
+    wire                 rret_empty = (rr_wr_ptr == rr_rd_ptr);
+    wire                 rret_full  = ((rr_wr_ptr - rr_rd_ptr) == RRET_DEPTH[3:0]);
+
+    reg [8:0]            ret_cnt;
+    wire [2:0]           rr_head_idx = rr_rd_ptr[2:0];
+    wire                 rr_head_bad = rr_bad[rr_head_idx];
+    wire [8:0]           rr_head_bts = rr_beats[rr_head_idx];
+    wire                 rr_head_lst = rr_last_chk[rr_head_idx];
+
+    assign rvalid = !rret_empty && (rr_head_bad || !rfifo_empty);
+    assign rid    = rr_id[rr_head_idx];
+    assign rdata  = rr_head_bad ? {DATA_WIDTH{1'b0}} : rfifo_rd_data;
+    assign rresp  = rr_head_bad ? RESP_SLVERR : (rfifo_rd_err ? RESP_SLVERR : RESP_OKAY);
+    assign rlast  = rvalid && rr_head_lst && (ret_cnt == (rr_head_bts - 9'd1));
+
+    // ---- 跨层 RAW / WAR 无死锁保序判定（基于接受顺序号）----
+    reg [3:0] awq_active_mask;
+    reg [3:0] arq_active_mask;
+    integer   hi;
+    reg       raw_hold;
+    reg       war_hold;
+
+    wire [1:0] iss_ar_slot = ar_iss_ptr[1:0];
+
+    always @(*) begin
+        awq_active_mask = 4'b0000;
+        for (hi = 0; hi < AWQ_DEPTH; hi = hi + 1) begin
+            if (hi[2:0] < aw_used)
+                awq_active_mask[(aw_out_ptr[1:0] + hi[1:0]) & 2'd3] = 1'b1;
+        end
+        arq_active_mask = 4'b0000;
+        for (hi = 0; hi < ARQ_DEPTH; hi = hi + 1) begin
+            if (hi[2:0] < ar_used)
+                arq_active_mask[(ar_iss_ptr[1:0] + hi[1:0]) & 2'd3] = 1'b1;
+        end
+
+        // RAW：当前待发 AR 若比某个仍有未推入 core 写段的 AW 更年轻且区间重叠，则等待写段推入 core
+        raw_hold = 1'b0;
+        if ((EN_HAZARD_BARRIER != 0) && (ar_used != 3'd0)) begin
+            for (hi = 0; hi < AWQ_DEPTH; hi = hi + 1) begin
+                if (awq_active_mask[hi] && !awq_bad[hi] &&
+                    (!awq_col_done[hi] || (awq_segs_unpushed[hi] != 10'd0)) &&
+                    f_is_older(awq_seq[hi], arq_seq[iss_ar_slot]) &&
+                    f_iv_overlap(awq_iv_s[hi], awq_iv_e[hi], arq_iv_s[iss_ar_slot], arq_iv_e[iss_ar_slot])) begin
+                    raw_hold = 1'b1;
+                end
+            end
+        end
+
+        // WAR：当前待推写段若比某个尚未全部登记进 core 的 AR 更年轻且区间重叠，则等待 AR 登记完成
+        // （不依赖 RREADY 排空，彻底消除 RREADY 反压引发的跨通道死锁）
+        war_hold = 1'b0;
+        if ((EN_HAZARD_BARRIER != 0) && !seg_empty) begin
+            for (hi = 0; hi < ARQ_DEPTH; hi = hi + 1) begin
+                if (arq_active_mask[hi] && arq_ok[hi] &&
+                    f_is_older(arq_seq[hi], awq_seq[seg_head_aw]) &&
+                    f_iv_overlap(arq_iv_s[hi], arq_iv_e[hi], awq_iv_s[seg_head_aw], awq_iv_e[seg_head_aw])) begin
+                    war_hold = 1'b1;
+                end
+            end
+        end
+    end
+
+    //================================================================-- 写通道时序逻辑
+    integer wi;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            rd_st          <= R_ACCEPT;
-            rid            <= {ID_WIDTH{1'b0}};
-            arid_q         <= {ID_WIDTH{1'b0}};
-            araddr_q       <= {ADDR_WIDTH{1'b0}};
-            arsize_q       <= 3'd2;
-            ar_is_wrap_q   <= 1'b0;
-            ar_wrap_base_q <= {ADDR_WIDTH{1'b0}};
-            ar_wrap_end_q  <= {(ADDR_WIDTH+1){1'b0}};
-            r_fast_path    <= 1'b1;
-            ar_iv_start_r  <= {(ADDR_WIDTH+1){1'b0}};
-            ar_iv_end_r    <= {(ADDR_WIDTH+1){1'b0}};
-            rbeats_left    <= 9'd0;
-            rbeats_rem     <= 9'd0;
-            rchunk_beats   <= 9'd0;
-            rcoll_cnt      <= 9'd0;
-            fw             <= 4'd0;
-            fr             <= 4'd0;
-            c_rd_req       <= 1'b0;
-            c_rd_addr_r    <= {ADDR_WIDTH{1'b0}};
-            c_rd_len_r     <= {LEN_W{1'b0}};
+            aw_wr_ptr      <= 3'd0;
+            aw_col_ptr     <= 3'd0;
+            aw_ret_ptr     <= 3'd0;
+            aw_out_ptr     <= 3'd0;
+            bid            <= {ID_WIDTH{1'b0}};
+            bresp          <= RESP_OKAY;
+            bvalid         <= 1'b0;
+            wd_wr_ptr      <= {(WDP_W+1){1'b0}};
+            wd_rd_ptr      <= {(WDP_W+1){1'b0}};
+            seg_wr_ptr     <= 5'd0;
+            seg_rd_ptr     <= 5'd0;
+            inf_wr_ptr     <= 3'd0;
+            inf_rd_ptr     <= 3'd0;
+            col_loaded     <= 1'b0;
+            col_addr       <= {ADDR_WIDTH{1'b0}};
+            col_size       <= 3'd2;
+            col_is_wrap    <= 1'b0;
+            col_wbase      <= {ADDR_WIDTH{1'b0}};
+            col_wend       <= {(ADDR_WIDTH+1){1'b0}};
+            col_beats_left <= 9'd0;
+            col_bad        <= 1'b0;
+            run_addr       <= {ADDR_WIDTH{1'b0}};
+            run_len        <= {LEN_W{1'b0}};
+            pend_valid     <= 1'b0;
+            pend_data      <= {DATA_WIDTH{1'b0}};
+            pend_strb      <= 4'd0;
+            pend_wbase     <= {ADDR_WIDTH{1'b0}};
+            pend_last      <= 1'b0;
+            split_pend     <= 1'b0;
+            split_addr     <= {ADDR_WIDTH{1'b0}};
+            split_len      <= {LEN_W{1'b0}};
+            split_data     <= {DATA_WIDTH{1'b0}};
+            split_last     <= 1'b0;
+            push_active    <= 1'b0;
+            push_cur_len   <= {LEN_W{1'b0}};
+            push_aw_slot   <= 2'd0;
+            push_cnt       <= 8'd0;
+            c_wr_valid     <= 1'b0;
+            c_wr_addr      <= {ADDR_WIDTH{1'b0}};
+            c_wr_len       <= {LEN_W{1'b0}};
+            c_wr_data      <= {DATA_WIDTH{1'b0}};
+            for (wi = 0; wi < AWQ_DEPTH; wi = wi + 1) begin
+                awq_id[wi]            <= {ID_WIDTH{1'b0}};
+                awq_addr[wi]          <= {ADDR_WIDTH{1'b0}};
+                awq_len[wi]           <= 8'd0;
+                awq_size[wi]          <= 3'd2;
+                awq_is_wrap[wi]       <= 1'b0;
+                awq_wbase[wi]         <= {ADDR_WIDTH{1'b0}};
+                awq_wend[wi]          <= {(ADDR_WIDTH+1){1'b0}};
+                awq_iv_s[wi]          <= {(ADDR_WIDTH+1){1'b0}};
+                awq_iv_e[wi]          <= {(ADDR_WIDTH+1){1'b0}};
+                awq_seq[wi]           <= 5'd0;
+                awq_bad[wi]           <= 1'b0;
+                awq_err[wi]           <= 1'b0;
+                awq_col_done[wi]      <= 1'b0;
+                awq_segs_rem[wi]      <= 10'd0;
+                awq_segs_unpushed[wi] <= 10'd0;
+            end
         end else begin
-            // FIFO 写侧（core 流出）
-            if (c_rd_valid_ && !f_full) begin
-                rfifo[fw[2:0]]     <= c_rd_data;
-                rfifo_err[fw[2:0]] <= c_rd_err;
-                fw                 <= fw + 1'b1;
+            // ---- 1. 接受新 AW ----
+            if (aw_fire) begin
+                awq_id[aw_wr_ptr[1:0]]            <= awid;
+                awq_addr[aw_wr_ptr[1:0]]          <= awaddr;
+                awq_len[aw_wr_ptr[1:0]]           <= awlen;
+                awq_size[aw_wr_ptr[1:0]]          <= awsize;
+                awq_is_wrap[aw_wr_ptr[1:0]]       <= aw_is_wrap_w;
+                awq_wbase[aw_wr_ptr[1:0]]         <= aw_wrap_base_w;
+                awq_wend[aw_wr_ptr[1:0]]          <= aw_wrap_end_w;
+                awq_iv_s[aw_wr_ptr[1:0]]          <= aw_is_wrap_w
+                                                     ? {1'b0, {aw_wrap_base_w[ADDR_WIDTH-1:2], 2'b00}}
+                                                     : {1'b0, {awaddr[ADDR_WIDTH-1:2], 2'b00}};
+                awq_iv_e[aw_wr_ptr[1:0]]          <= f_ceil_word(aw_end_w);
+                awq_seq[aw_wr_ptr[1:0]]           <= tx_seq;
+                awq_bad[aw_wr_ptr[1:0]]           <= !aw_ok_w;
+                awq_err[aw_wr_ptr[1:0]]           <= 1'b0;
+                awq_col_done[aw_wr_ptr[1:0]]      <= 1'b0;
+                awq_segs_rem[aw_wr_ptr[1:0]]      <= 10'd0;
+                awq_segs_unpushed[aw_wr_ptr[1:0]] <= 10'd0;
+                aw_wr_ptr                         <= aw_wr_ptr + 3'd1;
             end
-            // FIFO 读侧（正常 AXI R 握手）
-            if ((rd_st != R_BAD) && !f_empty && rready) begin
-                fr          <= fr + 1'b1;
-                rbeats_left <= rbeats_left - 9'd1;
+
+            // ---- 2. W 收集器：加载 / 收集 / 拆段 ----
+            wd_wr_ptr <= wd_wr_next;
+
+            if (seg_enq_v) begin
+                seg_addr[seg_wr_ptr[3:0]]    <= seg_enq_addr;
+                seg_len[seg_wr_ptr[3:0]]     <= seg_enq_len;
+                seg_aw_slot[seg_wr_ptr[3:0]] <= col_slot;
+                seg_wr_ptr                   <= seg_wr_ptr + 5'd1;
             end
 
-            case (rd_st)
-                R_ACCEPT: begin
-                    c_rd_req <= 1'b0;
-                    if (arvalid && arready) begin
-                        rid            <= arid;
-                        arid_q         <= arid;
-                        araddr_q       <= araddr;
-                        arsize_q       <= arsize;
-                        ar_is_wrap_q   <= ar_is_wrap_w;
-                        ar_wrap_base_q <= ar_wrap_base_w;
-                        ar_wrap_end_q  <= ar_wrap_end_w;
-                        r_fast_path    <= (arsize == 3'd2) && (araddr[1:0] == 2'b00);
-                        ar_iv_start_r  <= ar_is_wrap_w
-                                          ? {1'b0, {ar_wrap_base_w[ADDR_WIDTH-1:2], 2'b00}}
-                                          : {1'b0, {araddr[ADDR_WIDTH-1:2], 2'b00}};
-                        ar_iv_end_r    <= f_ceil_word(ar_end_w);
-                        rbeats_left    <= {1'b0, arlen} + 9'd1;
-                        rbeats_rem     <= {1'b0, arlen} + 9'd1;
-                        rd_st          <= ar_ok_w ? R_CHECK : R_BAD;
+            if (!col_loaded) begin
+                if (aw_col_ptr != aw_wr_ptr) begin
+                    col_loaded     <= 1'b1;
+                    col_addr       <= awq_addr[col_slot];
+                    col_size       <= awq_size[col_slot];
+                    col_is_wrap    <= awq_is_wrap[col_slot];
+                    col_wbase      <= awq_wbase[col_slot];
+                    col_wend       <= awq_wend[col_slot];
+                    col_beats_left <= {1'b0, awq_len[col_slot]} + 9'd1;
+                    col_bad        <= awq_bad[col_slot];
+                    run_len        <= {LEN_W{1'b0}};
+                end
+            end else begin
+                if (col_set_bad)
+                    awq_bad[col_slot] <= 1'b1;
+
+                if (col_bad) begin
+                    if (wvalid && wready) begin
+                        col_beats_left <= col_beats_left - 9'd1;
                     end
-                end
-
-                R_CHECK: begin
-                    // RAW 门控：若存在重叠区间写段仍在 wrapper 队列未推入 core，等待其推入后再发读
-                    if (!raw_hold)
-                        rd_st <= R_REQ;
-                end
-
-                R_REQ: begin
-                    rcoll_cnt <= 9'd0;
-                    if (r_fast_path) begin
-                        rchunk_beats <= fast_chunk_beats;
-                        c_rd_addr_r  <= araddr_q;
-                        c_rd_len_r   <= fast_chunk_beats[LEN_W-1:0] << BPS;
-                    end else begin
-                        // 窄传输或非对齐：读总线对齐 4B 字，自然落入 AXI 规范字节车道
-                        rchunk_beats <= 9'd1;
-                        c_rd_addr_r  <= {araddr_q[ADDR_WIDTH-1:2], 2'b00};
-                        c_rd_len_r   <= BPB[LEN_W-1:0];
-                    end
-                    c_rd_req <= 1'b1;
-                    rd_st    <= R_WAITA;
-                end
-
-                R_WAITA: begin
-                    // 规范要求：未收到 rd_accept 前保持 rd_req 为高
-                    if (c_rd_accept_) begin
-                        c_rd_req <= 1'b0;
-                        rd_st    <= R_COLLECT;
-                    end
-                end
-
-                R_COLLECT: begin
-                    if (c_rd_valid_ && c_rd_ready) begin
-                        rcoll_cnt <= rcoll_cnt + 9'd1;
-                        if (rcoll_cnt == (rchunk_beats - 9'd1)) begin
-                            if (r_fast_path)
-                                araddr_q <= (ar_is_wrap_q && (r_next_fast_ext == ar_wrap_end_q))
-                                            ? ar_wrap_base_q : r_next_fast_ext[ADDR_WIDTH-1:0];
-                            else
-                                araddr_q <= f_next_addr(araddr_q, arsize_q, ar_is_wrap_q, ar_wrap_base_q, ar_wrap_end_q);
-                            rbeats_rem <= rbeats_rem - rchunk_beats;
-                            rd_st      <= (rbeats_rem == rchunk_beats) ? R_ACCEPT : R_REQ;
+                end else if (split_pend) begin
+                    if (!seg_full && !wd_full)
+                        split_pend <= 1'b0;
+                end else if (pend_valid) begin
+                    if (!sp_h0) begin
+                        pend_valid <= 1'b0;
+                    end else if (!seg_full && !wd_full) begin
+                        pend_valid <= 1'b0;
+                        if (sp_h1) begin
+                            split_pend <= 1'b1;
+                            split_addr <= pend_wbase + {{(ADDR_WIDTH-2){1'b0}}, sp_s1};
+                            split_len  <= {{(LEN_W-3){1'b0}}, sp_l1};
+                            split_data <= sp_d1;
+                            split_last <= pend_last;
                         end
                     end
-                end
-
-                R_BAD: begin
-                    // 非法读不访问 core，规范返回 ARLEN+1 拍全 0 + SLVERR + 末拍 RLAST
-                    if (rready) begin
-                        rbeats_left <= rbeats_left - 9'd1;
-                        if (rbeats_left == 9'd1)
-                            rd_st <= R_ACCEPT;
+                end else if (wvalid && wready) begin
+                    if (((col_beats_left > 9'd1) && wlast) || ((col_beats_left == 9'd1) && !wlast)) begin
+                        run_len <= {LEN_W{1'b0}};
+                    end else if (is_fast_w) begin
+                        if (fast_close) begin
+                            run_len <= {LEN_W{1'b0}};
+                        end else begin
+                            run_addr <= fast_naddr;
+                            run_len  <= fast_nlen;
+                        end
+                        col_addr       <= f_next_addr(col_addr, col_size, col_is_wrap, col_wbase, col_wend);
+                        col_beats_left <= col_beats_left - 9'd1;
+                    end else if (run_len != {LEN_W{1'b0}}) begin
+                        run_len        <= {LEN_W{1'b0}};
+                        pend_valid     <= 1'b1;
+                        pend_data      <= wdata;
+                        pend_strb      <= wstrb_eff;
+                        pend_wbase     <= col_wbase_w;
+                        pend_last      <= (col_beats_left == 9'd1);
+                        col_addr       <= f_next_addr(col_addr, col_size, col_is_wrap, col_wbase, col_wend);
+                        col_beats_left <= col_beats_left - 9'd1;
+                    end else begin
+                        if (sp_h0 && sp_h1) begin
+                            split_pend <= 1'b1;
+                            split_addr <= col_wbase_w + {{(ADDR_WIDTH-2){1'b0}}, sp_s1};
+                            split_len  <= {{(LEN_W-3){1'b0}}, sp_l1};
+                            split_data <= sp_d1;
+                            split_last <= (col_beats_left == 9'd1);
+                        end
+                        col_addr       <= f_next_addr(col_addr, col_size, col_is_wrap, col_wbase, col_wend);
+                        col_beats_left <= col_beats_left - 9'd1;
                     end
                 end
 
-                default: rd_st <= R_ACCEPT;
-            endcase
+                if (col_finish_now) begin
+                    awq_col_done[col_slot] <= 1'b1;
+                    col_loaded             <= 1'b0;
+                    aw_col_ptr             <= aw_col_ptr + 3'd1;
+                end
+            end
+
+            // ---- 3. Core 写推送器 ----
+            if (!push_active) begin
+                if (!seg_empty && c_wr_ready && !war_hold) begin
+                    c_wr_addr    <= seg_addr[seg_rd_ptr[3:0]];
+                    c_wr_len     <= seg_len[seg_rd_ptr[3:0]];
+                    c_wr_data    <= wdata_ram_rd;
+                    c_wr_valid   <= 1'b1;
+                    wd_rd_ptr    <= wd_rd_ptr + {{WDP_W{1'b0}}, 1'b1};
+                    push_cur_len <= seg_len[seg_rd_ptr[3:0]];
+                    push_aw_slot <= seg_head_aw;
+                    push_cnt     <= 8'd1;
+                    push_active  <= 1'b1;
+                end
+            end else if (c_wr_ready) begin
+                if (({1'b0, push_cnt} * BPB) >= {1'b0, push_cur_len}) begin
+                    c_wr_valid               <= 1'b0;
+                    seg_rd_ptr               <= seg_rd_ptr + 5'd1;
+                    push_active              <= 1'b0;
+                    inf_aw_slot[inf_wr_ptr[1:0]] <= push_aw_slot;
+                    inf_wr_ptr               <= inf_wr_ptr + 3'd1;
+                end else begin
+                    c_wr_data  <= wdata_ram_rd;
+                    wd_rd_ptr  <= wd_rd_ptr + {{WDP_W{1'b0}}, 1'b1};
+                    c_wr_valid <= 1'b1;
+                    push_cnt   <= push_cnt + 8'd1;
+                end
+            end
+
+            // ---- 4. 每 AW 写段计数（入队 / 推完 / PHY 完成）无竞争同步更新 ----
+            if (c_wr_done) begin
+                inf_rd_ptr <= inf_rd_ptr + 3'd1;
+                if (c_wr_err)
+                    awq_err[done_aw_slot] <= 1'b1;
+            end
+
+            for (wi = 0; wi < AWQ_DEPTH; wi = wi + 1) begin
+                if (!(aw_fire && (aw_wr_ptr[1:0] == wi[1:0]))) begin
+                    awq_segs_rem[wi] <= awq_segs_rem[wi]
+                                        + ((seg_enq_v && (col_slot == wi[1:0])) ? 10'd1 : 10'd0)
+                                        - ((c_wr_done && (done_aw_slot == wi[1:0])) ? 10'd1 : 10'd0);
+                    awq_segs_unpushed[wi] <= awq_segs_unpushed[wi]
+                                             + ((seg_enq_v && (col_slot == wi[1:0])) ? 10'd1 : 10'd0)
+                                             - ((w_push_fin && (push_aw_slot == wi[1:0])) ? 10'd1 : 10'd0);
+                end
+            end
+
+            // ---- 5. 保守 B 回收与寄存输出（保持 bresp/bid 稳定）----
+            if ((aw_ret_ptr != aw_wr_ptr) &&
+                awq_col_done[aw_ret_ptr[1:0]] &&
+                (awq_segs_rem[aw_ret_ptr[1:0]] == 10'd0)) begin
+                aw_ret_ptr <= aw_ret_ptr + 3'd1;
+            end
+
+            if (!bvalid) begin
+                if (aw_out_ptr != aw_ret_ptr) begin
+                    bvalid <= 1'b1;
+                    bid    <= awq_id[aw_out_ptr[1:0]];
+                    bresp  <= (awq_bad[aw_out_ptr[1:0]] || awq_err[aw_out_ptr[1:0]]) ? RESP_SLVERR : RESP_OKAY;
+                end
+            end else if (bready) begin
+                aw_out_ptr <= aw_out_ptr + 3'd1;
+                if ((aw_out_ptr + 3'd1) != aw_ret_ptr) begin
+                    bvalid <= 1'b1;
+                    bid    <= awq_id[aw_out_ptr[1:0] + 2'd1];
+                    bresp  <= (awq_bad[aw_out_ptr[1:0] + 2'd1] || awq_err[aw_out_ptr[1:0] + 2'd1]) ? RESP_SLVERR : RESP_OKAY;
+                end else begin
+                    bvalid <= 1'b0;
+                end
+            end
+        end
+    end
+
+    //================================================================-- 读通道时序逻辑
+    reg                  iss_loaded;
+    reg [ID_WIDTH-1:0]   iss_id;
+    reg [ADDR_WIDTH-1:0] iss_addr;
+    reg [2:0]            iss_size;
+    reg                  iss_is_wrap;
+    reg [ADDR_WIDTH-1:0] iss_wbase;
+    reg [ADDR_WIDTH:0]   iss_wend;
+    reg [8:0]            iss_rem;
+    reg [8:0]            iss_chunk_beats;
+    reg                  iss_chunk_fast;
+
+    wire                  iss_fast_now    = (iss_size == 3'd2) && (iss_addr[1:0] == 2'b00);
+    wire [ADDR_WIDTH:0]   r_bytes_to_wrap = iss_wend - {1'b0, iss_addr};
+    wire [8:0]            r_beats_to_wrap = (r_bytes_to_wrap[ADDR_WIDTH:2] > {{(ADDR_WIDTH-10){1'b0}}, 9'd256})
+                                            ? 9'd256 : r_bytes_to_wrap[10:2];
+    wire [8:0]            fast_chunk_lim1 = (iss_rem > WPW[8:0]) ? WPW[8:0] : iss_rem;
+    wire [8:0]            fast_chunk_bts  = (iss_is_wrap && (fast_chunk_lim1 > r_beats_to_wrap))
+                                            ? r_beats_to_wrap : fast_chunk_lim1;
+    wire [ADDR_WIDTH:0]   r_next_fast_ext = {1'b0, iss_addr} + {{(ADDR_WIDTH-10){1'b0}}, iss_chunk_beats, 2'b00};
+
+    integer ri;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            ar_wr_ptr       <= 3'd0;
+            ar_iss_ptr      <= 3'd0;
+            rf_wr_ptr       <= {(RFP_W+1){1'b0}};
+            rf_rd_ptr       <= {(RFP_W+1){1'b0}};
+            rr_wr_ptr       <= 4'd0;
+            rr_rd_ptr       <= 4'd0;
+            ret_cnt         <= 9'd0;
+            iss_loaded      <= 1'b0;
+            iss_id          <= {ID_WIDTH{1'b0}};
+            iss_addr        <= {ADDR_WIDTH{1'b0}};
+            iss_size        <= 3'd2;
+            iss_is_wrap     <= 1'b0;
+            iss_wbase       <= {ADDR_WIDTH{1'b0}};
+            iss_wend        <= {(ADDR_WIDTH+1){1'b0}};
+            iss_rem         <= 9'd0;
+            iss_chunk_beats <= 9'd0;
+            iss_chunk_fast  <= 1'b1;
+            c_rd_req        <= 1'b0;
+            c_rd_addr_r     <= {ADDR_WIDTH{1'b0}};
+            c_rd_len_r      <= {LEN_W{1'b0}};
+            for (ri = 0; ri < ARQ_DEPTH; ri = ri + 1) begin
+                arq_id[ri]      <= {ID_WIDTH{1'b0}};
+                arq_addr[ri]    <= {ADDR_WIDTH{1'b0}};
+                arq_len[ri]     <= 8'd0;
+                arq_size[ri]    <= 3'd2;
+                arq_is_wrap[ri] <= 1'b0;
+                arq_wbase[ri]   <= {ADDR_WIDTH{1'b0}};
+                arq_wend[ri]    <= {(ADDR_WIDTH+1){1'b0}};
+                arq_iv_s[ri]    <= {(ADDR_WIDTH+1){1'b0}};
+                arq_iv_e[ri]    <= {(ADDR_WIDTH+1){1'b0}};
+                arq_seq[ri]     <= 5'd0;
+                arq_ok[ri]      <= 1'b0;
+            end
+            for (ri = 0; ri < RRET_DEPTH; ri = ri + 1) begin
+                rr_id[ri]       <= {ID_WIDTH{1'b0}};
+                rr_beats[ri]    <= 9'd0;
+                rr_last_chk[ri] <= 1'b0;
+                rr_bad[ri]      <= 1'b0;
+            end
+        end else begin
+            // ---- 1. 接受新 AR（支持多笔 AR 流水，不等待前笔 RFIFO 排空）----
+            if (ar_fire) begin
+                arq_id[ar_wr_ptr[1:0]]      <= arid;
+                arq_addr[ar_wr_ptr[1:0]]    <= araddr;
+                arq_len[ar_wr_ptr[1:0]]     <= arlen;
+                arq_size[ar_wr_ptr[1:0]]    <= arsize;
+                arq_is_wrap[ar_wr_ptr[1:0]] <= ar_is_wrap_w;
+                arq_wbase[ar_wr_ptr[1:0]]   <= ar_wrap_base_w;
+                arq_wend[ar_wr_ptr[1:0]]    <= ar_wrap_end_w;
+                arq_iv_s[ar_wr_ptr[1:0]]    <= ar_is_wrap_w
+                                               ? {1'b0, {ar_wrap_base_w[ADDR_WIDTH-1:2], 2'b00}}
+                                               : {1'b0, {araddr[ADDR_WIDTH-1:2], 2'b00}};
+                arq_iv_e[ar_wr_ptr[1:0]]    <= f_ceil_word(ar_end_w);
+                arq_seq[ar_wr_ptr[1:0]]     <= aw_fire ? (tx_seq + 5'd1) : tx_seq;
+                arq_ok[ar_wr_ptr[1:0]]      <= ar_ok_w;
+                ar_wr_ptr                   <= ar_wr_ptr + 3'd1;
+            end
+
+            // ---- 2. RFIFO 写入（core 流出）----
+            if (rfifo_we) begin
+                rf_wr_ptr <= rf_wr_ptr + {{RFP_W{1'b0}}, 1'b1};
+            end
+
+            // ---- 3. 读请求发射器（rd_accept 后立即发射下一段，喂满 core 双读槽）----
+            if (c_rd_req) begin
+                if (c_rd_accept_) begin
+                    c_rd_req                     <= 1'b0;
+                    rr_id[rr_wr_ptr[2:0]]        <= iss_id;
+                    rr_beats[rr_wr_ptr[2:0]]     <= iss_chunk_beats;
+                    rr_last_chk[rr_wr_ptr[2:0]]  <= (iss_rem == iss_chunk_beats);
+                    rr_bad[rr_wr_ptr[2:0]]       <= 1'b0;
+                    rr_wr_ptr                    <= rr_wr_ptr + 4'd1;
+
+                    if (iss_rem == iss_chunk_beats) begin
+                        iss_loaded <= 1'b0;
+                        ar_iss_ptr <= ar_iss_ptr + 3'd1;
+                    end else begin
+                        if (iss_chunk_fast)
+                            iss_addr <= (iss_is_wrap && (r_next_fast_ext == iss_wend))
+                                        ? iss_wbase : r_next_fast_ext[ADDR_WIDTH-1:0];
+                        else
+                            iss_addr <= f_next_addr(iss_addr, iss_size, iss_is_wrap, iss_wbase, iss_wend);
+                        iss_rem <= iss_rem - iss_chunk_beats;
+                    end
+                end
+            end else if (!iss_loaded) begin
+                if (ar_iss_ptr != ar_wr_ptr) begin
+                    if (!arq_ok[iss_ar_slot]) begin
+                        if (!rret_full) begin
+                            rr_id[rr_wr_ptr[2:0]]       <= arq_id[iss_ar_slot];
+                            rr_beats[rr_wr_ptr[2:0]]    <= {1'b0, arq_len[iss_ar_slot]} + 9'd1;
+                            rr_last_chk[rr_wr_ptr[2:0]] <= 1'b1;
+                            rr_bad[rr_wr_ptr[2:0]]      <= 1'b1;
+                            rr_wr_ptr                   <= rr_wr_ptr + 4'd1;
+                            ar_iss_ptr                  <= ar_iss_ptr + 3'd1;
+                        end
+                    end else begin
+                        iss_loaded  <= 1'b1;
+                        iss_id      <= arq_id[iss_ar_slot];
+                        iss_addr    <= arq_addr[iss_ar_slot];
+                        iss_size    <= arq_size[iss_ar_slot];
+                        iss_is_wrap <= arq_is_wrap[iss_ar_slot];
+                        iss_wbase   <= arq_wbase[iss_ar_slot];
+                        iss_wend    <= arq_wend[iss_ar_slot];
+                        iss_rem     <= {1'b0, arq_len[iss_ar_slot]} + 9'd1;
+                    end
+                end
+            end else begin
+                if (!raw_hold && !rret_full) begin
+                    if (iss_fast_now) begin
+                        iss_chunk_beats <= fast_chunk_bts;
+                        iss_chunk_fast  <= 1'b1;
+                        c_rd_addr_r     <= iss_addr;
+                        c_rd_len_r      <= fast_chunk_bts[LEN_W-1:0] << BPS;
+                    end else begin
+                        iss_chunk_beats <= 9'd1;
+                        iss_chunk_fast  <= 1'b0;
+                        c_rd_addr_r     <= {iss_addr[ADDR_WIDTH-1:2], 2'b00};
+                        c_rd_len_r      <= BPB[LEN_W-1:0];
+                    end
+                    c_rd_req <= 1'b1;
+                end
+            end
+
+            // ---- 4. AXI R 通道按序回收输出 ----
+            if (rvalid && rready) begin
+                if (!rr_head_bad)
+                    rf_rd_ptr <= rf_rd_ptr + {{RFP_W{1'b0}}, 1'b1};
+                if (ret_cnt == (rr_head_bts - 9'd1)) begin
+                    ret_cnt   <= 9'd0;
+                    rr_rd_ptr <= rr_rd_ptr + 4'd1;
+                end else begin
+                    ret_cnt   <= ret_cnt + 9'd1;
+                end
+            end
         end
     end
 
