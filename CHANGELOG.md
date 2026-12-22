@@ -2,6 +2,21 @@
 
 记录各阶段架构演进、关键缺陷修复原因、资源占用与实板/仿真验证数据（硬件平台：`xc7a35tcsg325-2` + ESP-PSRAM64H 8 MiB + USB3 测试架）。
 
+## [v2.4 — AXI4-to-Native 解耦 + 可插拔 Native CDC 异步桥] — 2026-12-22
+### 架构拆分（面向 VexRiscv RV32GC 80–100 MHz `sys_clk` + 131.25 MHz 黄金 `ram_clk`）
+- **四模块清晰分层（均在 `SPI_PSRAM_AXI4/`）**：
+  - `psram_axi4_to_native.v`：纯 `sys_clk` 域 AXI4 -> Native 协议前端；将 5-bit `tx_seq` 升级为 **4-bit 无回绕依赖位图**（`awq_dep_ar` / `arq_dep_aw`，清除优先于捕获、同拍 `AW+AR` 显式 AW 优先），新增 **4-credit 在飞写段硬限流**防止 `inf_aw_slot` / `WR_CPL` 溢出。
+  - `psram_native_cdc.v`：可插拔 4 路分布式 LUTRAM `async_fifo`（全 `FWFT=1`，`0 BRAM`）跨时钟桥：`CMD`（33b×8，统一写段+读请求保序）、`WDATA`（32b×32/128）、`RDATA`（33b×32/128）、`WR_CPL`（1b×8，承载 `wr_done`/`wr_err`）；内置 `s_wr_ready` 末拍（含单拍写）同步门控、RAM 侧逐拍 `!wdata_empty` 抗 Gray 偏斜、`m_rd_req` 门控 `!m_rd_accept` 防双接与 `ASYNC_REG` 2-FF 同步器。
+  - `psram_axi4_wrap.v`（v3.1）：重构为薄单时钟封装（`psram_axi4_to_native` 直连 `psram_ctrl_core`），端口/参数 100% 向后兼容，同频零 CDC 开销。
+  - `psram_axi4_async_wrap.v`：双时钟域顶层封装（`psram_axi4_to_native` + `psram_native_cdc` + `psram_ctrl_core`），`sys_clk` 与 `ram_clk` 完全解耦。
+- **验证与综合实测**：
+  - **ModelSim 10/10 套件全通过**（新增 `sim/tb/tb_axi4_native_cdc.v`，`sys_clk = 83.33 MHz` <-> `ram_clk = 131.25 MHz` 非整数频比，`BURST_BYTES=256`，直连真实 `psram_phy_ddr` + `psram_qspi_model`）：
+    - 4 KB 异步流水写：**`60.46 MB/s`**；4 KB 异步流水读：**`60.94 MB/s`**（相比单时钟 131.25 MHz 吞吐损耗 < 1.7%，`protocol_errs=0`）；
+    - 16 笔背靠背 1-beat 短写、24+ 笔混合长写+非重叠短读+重叠 RAW/同拍 AW+AR、64B WRAP 全 16 偏移 + `RREADY=0` 跨时钟 WAR 非死锁、`wr_err`/`rd_err` 跨 CDC 传播全通过。
+  - **Vivado 2018.3 OOC 综合（`xc7a35tcsg325-2`, `BURST_BYTES=256`, `sys_clk=100 MHz`, `ram_clk=131.25 MHz`, Gray CDC `set_max_delay -datapath_only 7.5 ns`）**：
+    - `psram_axi4_async_wrap` 总计 **`3,365 LUT`**（2,707 Logic + 658 LUTRAM） / **`2,711 FF`** / **`0 BRAM`** / **`0 DSP`**；其中 `u_native_cdc` 仅占 **`523 LUT` / `268 FF` / `0 BRAM`**；
+    - **`sys_clk` WNS = `+2.211 ns`**，**`ram_clk` WNS = `+0.555 ns`**（较单时钟 `+0.094 ns` 大幅提升），跨时钟 `sys->ram` WNS = `+0.892 ns`、`ram->sys` WNS = `+5.154 ns`，`No ASYNC_REG = 0`，`0 Errors / 0 Critical Warnings`。
+
 ## [v2.3 — AXI4 v3.0 流式 LUTRAM + 双槽满速重构] — 2026-12-22
 ### AXI4 Wrapper v3.0 全面重构（`SPI_PSRAM_AXI4/psram_axi4_wrap.v` + `rtl/core/psram_ctrl_core.v`）
 - **解决全部审查硬伤与隐藏缺陷**：

@@ -15,6 +15,7 @@ $AllTests = @(
         Top   = "tb_l3_axi4"
         Files = @(
             "rtl/core/psram_ctrl_core.v",
+            "SPI_PSRAM_AXI4/psram_axi4_to_native.v",
             "SPI_PSRAM_AXI4/psram_axi4_wrap.v",
             "sim/model/psram_txn_agent.v",
             "sim/tb/tb_l3_axi4.v"
@@ -26,6 +27,7 @@ $AllTests = @(
         Top   = "tb_l3_axi4"
         Files = @(
             "rtl/core/psram_ctrl_core.v",
+            "SPI_PSRAM_AXI4/psram_axi4_to_native.v",
             "SPI_PSRAM_AXI4/psram_axi4_wrap.v",
             "sim/model/psram_txn_agent.v",
             "sim/tb/tb_l3_axi4_zerostrb.v"
@@ -37,6 +39,7 @@ $AllTests = @(
         Top   = "tb_axi4_p0_regression"
         Files = @(
             "rtl/core/psram_ctrl_core.v",
+            "SPI_PSRAM_AXI4/psram_axi4_to_native.v",
             "SPI_PSRAM_AXI4/psram_axi4_wrap.v",
             "sim/model/psram_txn_agent.v",
             "sim/tb/tb_axi4_p0_regression.v"
@@ -116,6 +119,7 @@ $AllTests = @(
         Top   = "tb_axi4_b256_perf"
         Files = @(
             "rtl/core/psram_ctrl_core.v",
+            "SPI_PSRAM_AXI4/psram_axi4_to_native.v",
             "SPI_PSRAM_AXI4/psram_axi4_wrap.v",
             "rtl/phy/qspi_io_ddr.v",
             "rtl/phy/psram_phy_ddr.v",
@@ -123,6 +127,22 @@ $AllTests = @(
             "sim/tb/tb_axi4_b256_perf.v"
         )
         Pass  = "AXI4_B256_PERF ALL PASS"
+    },
+    @{
+        Name  = "tb_axi4_native_cdc"
+        Top   = "tb_axi4_native_cdc"
+        Files = @(
+            "rtl/common/async_fifo.v",
+            "rtl/core/psram_ctrl_core.v",
+            "SPI_PSRAM_AXI4/psram_axi4_to_native.v",
+            "SPI_PSRAM_AXI4/psram_native_cdc.v",
+            "SPI_PSRAM_AXI4/psram_axi4_async_wrap.v",
+            "rtl/phy/qspi_io_ddr.v",
+            "rtl/phy/psram_phy_ddr.v",
+            "sim/model/psram_qspi_model.v",
+            "sim/tb/tb_axi4_native_cdc.v"
+        )
+        Pass  = "AXI4_NATIVE_CDC ALL PASS"
     }
 )
 
