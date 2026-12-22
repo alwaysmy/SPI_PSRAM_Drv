@@ -271,7 +271,7 @@ module vexriscv_psram_board_top #(
     );
 
     axi4_bootrom #(
-        .ADDR_WIDTH (14),
+        .ADDR_WIDTH (15),
         .ID_WIDTH   (4),
         .INIT_HEX   (ROM_HEX)
     ) u_bootrom (
