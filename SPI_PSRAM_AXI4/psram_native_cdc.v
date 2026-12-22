@@ -272,14 +272,19 @@ module psram_native_cdc #(
     reg [LEN_W-1:0]  m_wr_len_r;
     reg [CNT_W-1:0]  m_wr_rem_r;
 
-    wire cmd_pop_wr  = ram_rst_n && !m_wr_active && !cmd_rd_empty && cmd_is_wr;
-    wire cmd_pop_rd  = ram_rst_n && !m_wr_active && !cmd_rd_empty && !cmd_is_wr && m_rd_accept;
+    reg              m_rd_active;
+    reg [AW-1:0]     m_rd_addr_r;
+    reg [LEN_W-1:0]  m_rd_len_r;
+
+    wire cmd_pop_wr  = ram_rst_n && !m_wr_active && !m_rd_active && !cmd_rd_empty && cmd_is_wr;
+    wire cmd_pop_rd  = ram_rst_n && !m_wr_active && !m_rd_active && !cmd_rd_empty && !cmd_is_wr;
     assign cmd_rd_en = cmd_pop_wr || cmd_pop_rd;
 
-    // 读请求门控 !m_rd_accept，杜绝 psram_ctrl_core 1 拍寄存 rd_accept 引发二次误接
-    assign m_rd_req  = ram_rst_n && !m_wr_active && !cmd_rd_empty && !cmd_is_wr && !m_rd_accept;
-    assign m_rd_addr = cmd_addr;
-    assign m_rd_len  = cmd_len;
+    // 读命令经 1 级寄存打拍输出（切断 u_cmd_fifo LUTRAM -> core r_dep_w 关键路径），
+    // 并门控 !m_rd_accept 杜绝 psram_ctrl_core 1 拍寄存 rd_accept 引发二次误接
+    assign m_rd_req  = ram_rst_n && m_rd_active && !m_rd_accept;
+    assign m_rd_addr = m_rd_addr_r;
+    assign m_rd_len  = m_rd_len_r;
 
     // 写数据逐拍检查 !wdata_rd_empty，容忍 CMD/WDATA 独立 Gray 同步偏斜
     assign m_wr_valid  = ram_rst_n && m_wr_active && !wdata_rd_empty;
@@ -294,18 +299,30 @@ module psram_native_cdc #(
             m_wr_addr_r <= {AW{1'b0}};
             m_wr_len_r  <= {LEN_W{1'b0}};
             m_wr_rem_r  <= {CNT_W{1'b0}};
-        end else if (!m_wr_active) begin
+            m_rd_active <= 1'b0;
+            m_rd_addr_r <= {AW{1'b0}};
+            m_rd_len_r  <= {LEN_W{1'b0}};
+        end else if (!m_wr_active && !m_rd_active) begin
             if (cmd_pop_wr) begin
                 m_wr_active <= 1'b1;
                 m_wr_addr_r <= cmd_addr;
                 m_wr_len_r  <= cmd_len;
                 m_wr_rem_r  <= cmd_words;
+            end else if (cmd_pop_rd) begin
+                m_rd_active <= 1'b1;
+                m_rd_addr_r <= cmd_addr;
+                m_rd_len_r  <= cmd_len;
             end
-        end else if (wdata_rd_en) begin
-            if (m_wr_rem_r <= {{(CNT_W-1){1'b0}}, 1'b1})
-                m_wr_active <= 1'b0;
-            else
-                m_wr_rem_r  <= m_wr_rem_r - {{(CNT_W-1){1'b0}}, 1'b1};
+        end else if (m_wr_active) begin
+            if (wdata_rd_en) begin
+                if (m_wr_rem_r <= {{(CNT_W-1){1'b0}}, 1'b1})
+                    m_wr_active <= 1'b0;
+                else
+                    m_wr_rem_r  <= m_wr_rem_r - {{(CNT_W-1){1'b0}}, 1'b1};
+            end
+        end else if (m_rd_active) begin
+            if (m_rd_accept)
+                m_rd_active <= 1'b0;
         end
     end
 
