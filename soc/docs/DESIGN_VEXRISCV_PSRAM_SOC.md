@@ -1,28 +1,28 @@
-# VexRiscv RV32IMAC + 64 KB L2 WB Cache + 131.25 MHz PSRAM 参考 SoC 设计文档
+# VexRiscv RV32IMAC + 64 KB L2 WB Cache + 256B DMA + 131.25 MHz PSRAM 参考 SoC 设计文档
 
 **工作树 / 分支**：`.worktree/vexriscv-soc`（`feat/vexriscv-soc`）  
 **目标器件**：`xc7a35tcsg325-2`（Artix-7 GTP USB3 WCH MCU 载板，SCH RevB.1）+ ESP-PSRAM64H（8 MiB）  
-**核心目标**：基于解耦后的 `psram_axi4_to_native` + `psram_native_cdc`，构建运行在 `100 MHz`、配备 `16 KB L1 I/D-Cache + 64 KB 统一写回式 L2 Cache` 与 `BSCANE2 (USER4)` 在线 JTAG 调试 + 串口免重编动态加载的 VexRiscv RV32IMAC 参考 SoC。
+**核心目标**：基于解耦后的 `psram_axi4_to_native` + `psram_native_cdc`，构建运行在 `125 MHz`、配备 `16 KB L1 I/D-Cache + 64 KB 统一写回式 L2 Cache`、`256B 突发 AXI4 DMA`（旁路 L2 跑满 62 MB/s 物理带宽）与 `BSCANE2 (USER4)` 在线 JTAG 调试 + 串口免重编动态加载的 VexRiscv RV32IMAC 参考 SoC。
 
 ---
 
 ## 1. 系统架构与双时钟域规划
 
 ```text
-  50 MHz (E15) ─┬─► PLLE2_BASE  ──► soc_clk   = 100.00 MHz (CPU / Xbar / BootROM / L2 WB / UART / AXI4 前端)
+  50 MHz (E15) ─┬─► PLLE2_BASE  ──► soc_clk   = 125.00 MHz (CPU / Xbar / BootROM / L2 WB / DMA / UART / AXI4 前端)
                 └─► MMCME2_ADV  ──► psram_clk = 131.25 MHz + psram_rx_clk (360° 动态细相移)
   19E80DA JTAG ───► BSCANE2(USER4) ─► jtag_tck (~10 MHz) ──► RISC-V Debug Module (OpenOCD/GDB)
 
-                     soc_clk (100 MHz)                                                          psram_clk (131.25 MHz)
+                     soc_clk (125 MHz)                                                                     psram_clk (131.25 MHz)
 ┌────────────────────────────┐       ┌──────────────┐       ┌──────────────────────────┐       ┌──────────────────┐       ┌─────────────────┐
 │ VexRiscvPsramAxi4          │ IBus  │              ├──S0──►│ axi4_bootrom (32 KB)     │       │                  │       │ Cal/ST Mux +    │
-│ RV32IMAC + 16KB I$/D$ 64B  ├──────►│ rv_axi4_xbar ├──S1──►│ axi4_l2_wb_cache (64 KB) ├──────►│ psram_native_cdc ├──────►│ psram_ctrl_core │
-│ LR/SC + AMO + RV Debug DM  ├──────►│ (2M x 3S)    ├──S2──►│  └► psram_axi4_to_native │       │ (4路LUTRAM FIFO) │       │ + psram_phy_ddr │
-└────────────────────────────┘ DBus  └──────────────┘       │ axi4_mmio_regs (UART/L2) │       └──────────────────┘       └─────────────────┘
-                                                            └──────────────────────────┘
+│ RV32IMAC + 16KB I$/D$ 64B  ├──────►│ rv_axi4_xbar ├──S1──►│ axi4_l2_wb_cache (64 KB) ├─M0─┐  │ psram_native_cdc ├──────►│ psram_ctrl_core │
+│ LR/SC + AMO + RV Debug DM  ├──────►│ (2M x 3S)    ├──S2──►│ axi4_mmio_regs (UART/L2/ │    ├─►│ (4路LUTRAM FIFO) │       │ + psram_phy_ddr │
+└────────────────────────────┘ DBus  └──────────────┘       │   DMA) ─► axi4_psram_dma ├─M1─┘  └──────────────────┘       └─────────────────┘
+                                                            └──────────────────────────┘  └─► axi4_psram_arb ─► psram_axi4_to_native
 ```
 
-* **主频分工**：CPU 与片上外设跑在 `100.00 MHz`（`PLLE2_BASE` 独立生成，可经参数 `SOC_PLL_DIV=12` 一键降档至 `83.33 MHz`），PSRAM Core + DDR PHY 保持已验证的 `131.25 MHz` 黄金链路零改动，中间由 `psram_native_cdc` 桥接。
+* **主频分工**：CPU 与片上外设跑在 `125.00 MHz`（`PLLE2_BASE` 独立生成，`SOC_PLL_DIV=8`，可经参数 `10/12` 一键切至 `100/83.33 MHz`），PSRAM Core + DDR PHY 保持已验证的 `131.25 MHz` 黄金链路零改动，中间由 `psram_native_cdc` 桥接。
 * **复位策略**：`both_locked = psram_mmcm_locked && soc_pll_locked` 分别经 5 级同步释放生成 `soc_rst_n` 与 `psram_rst_n`，避免双域异步 FIFO 单边热复位；Debug Module 的 `ndmreset` 仅复位 CPU 核（`cpu_rst_n = soc_rst_n && !cpu_ndmreset_r`），不复位 Debug Module 与 PSRAM。
 
 ---
@@ -51,6 +51,14 @@
 | `0x38` | `L2_HITS` | R | L2 Cache 命中计数（32-bit） |
 | `0x3C` | `L2_MISSES` | R | L2 Cache 缺失计数（32-bit） |
 | `0x40` | `L2_WB` | R | L2 Cache 脏行回写次数（32-bit） |
+| `0x50` | `DMA_SRC` | RW | `[22:0]` DMA 源字节偏移（4B 对齐，PSRAM 相对地址） |
+| `0x54` | `DMA_DST` | RW | `[22:0]` DMA 目的字节偏移（4B 对齐，PSRAM 相对地址） |
+| `0x58` | `DMA_LEN` | RW | `[23:0]` 传输字节长度（4B 对齐，支持任意非 256B 对齐尾块） |
+| `0x5C` | `DMA_FILL` | RW | `[31:0]` FILL 模式初始 32-bit 填充字 |
+| `0x60` | `DMA_CTRL` | RW | `[0]=start`（写 1 触发）、`[2:1]=mode`（`0=FILL`, `1=READ_SUM`, `2=COPY`）、`[3]=fill_inc`（FILL 逐字 +1） |
+| `0x64` | `DMA_STATUS` | R | `[0]=busy`、`[1]=done`、`[2]=err` |
+| `0x68` | `DMA_CYCLES` | R | 本次 DMA 任务精确 `soc_clk` 周期计数（`start` 至末拍完成） |
+| `0x6C` | `DMA_RESULT` | R | `READ_SUM` / `COPY` 硬件实时 32-bit XOR 校验和 |
 | `0xF0` | `SIM_CTRL` | RW | 仿真收口寄存器（`0xCAFE_0001`=PASS，`0xDEAD_xxxx`=FAIL） |
 
 ---
@@ -67,6 +75,9 @@
   * 吸收 VexRiscv L1 Write-Through 的全部 4 B 零散写（配合 `rv_axi4_xbar` S1 写通道 AW+W 同拍直通，写命中仅 3 拍回 `BVALID`）；
   * 缺失填充与脏行驱逐均以 64 B（16-beat × 32-bit INCR）整行突发访问 `psram_axi4_to_native`，并将回写 `B` 响应与填充 `AR` 并发隐藏；
   * 统一缓存 IBus + DBus，天然保证自修改代码、UART 动态加载与 JTAG 写入的指令数据一致性；支持 MMIO 硬件刷盘/失效及实时命中率统计。
+* **256B 突发 AXI4 DMA 与 2:1 仲裁器**（`soc/rtl/periph/axi4_psram_dma.v` + `soc/rtl/bus/axi4_psram_arb.v`，旁路 L1/L2 直连 `psram_axi4_to_native`）：
+  * `FILL` 支持 4 笔 256B 突发在飞（喂满 4-credit 写流水）、`READ_SUM` 支持 2-in-flight 256B 预取读与硬件 XOR、`COPY` 内置 `512×32b`（2 KB = 8×256B，1 `RAMB18`）同步 BRAM FIFO 并发读写；
+  * `axi4_psram_arb` 用 `ID` 最高位区分 `M0=L2` / `M1=DMA`，写通道内置 4-deep `W` 归属 FIFO 保序，仅占 `14 LUT / 12 FF`；DMA 旁路 Cache 时通过软件调用 `soc_l2_flush()` 保证一致性。
 * **板上引脚映射**（核对自 `SCH_XC7K35T_GTP_USB_Core_LiteRevB.1.sch_2025-10-08.pdf` P3/P12）：
   * `sys_clk` = `E15`（LVCMOS25, 50 MHz）
   * `uart_rx` = `N4`（Bank 34 LVCMOS33，接 CH32V305 Pin 4 `PC2/UART7TX` / `MCU_UART_TX`）
@@ -89,23 +100,25 @@
    - `[L]` 串口二进制加载器（协议：`VEX1` 魔数 + 目标地址 + 长度 + 入口 + payload + 32-bit 滚动校验和，接收后自动 `l2_flush + fence.i` 并跳转执行，结束后返回 BootROM 菜单）。
 2. **ModelSim 全栈仿真结果**（`soc/sim/run_soc_sim.ps1`，`100 MHz <-> 131.25 MHz`）：
    - T1–T4 全通过（`cycles = 0x0002E3A0`，较无 L2 时的 `0x00042F18` 减少约 85K 拍），串口实收 `215` 字符 `0` 帧错，PSRAM `protocol_errs = 0`。
-3. **Vivado 2018.3 实现实测（`xc7a35tcsg325-2`, `vexriscv_psram_board_top`, `16KB L1 + 64KB L2 WB + BSCANE2 Debug`）**：
-   - **125 MHz 主频一次收敛**（切断 `axi4_l2_wb_cache` `s_axi_wready` 对 `aw_oob` 组合依赖后，`SOC_PLL_DIV=8`；`0 Errors / 0 Critical Warnings`，`All user specified timing constraints are met`，`No ASYNC_REG = 0`，单轮完整综合+实现+位流耗时约 `3.5–3.9 min`）：
-     - 全局：**`WNS = +0.073 ns`**（`TNS = 0`）、**`WHS = +0.071 ns`**（`THS = 0`）、`WPWS = +2.680 ns`；
-     - `soc_clk_unbuf`（**125.00 MHz**）：**`WNS = +0.073 ns`**、`WHS = +0.071 ns`（100 MHz 版为 `+0.150 ns`）；
-     - `psram_clk_unbuf`（**131.25 MHz**）：**`WNS = +0.511 ns`**、`WHS = +0.102 ns`；
-     - `jtag_tck`（10 MHz `BSCANE2`）：`WNS = +95.740 ns`、`WHS = +0.121 ns`，与 `soc_clk` 跨时钟域 100% Safe；
-     - 跨时钟：`soc_clk -> psram_clk` `+3.837 ns`，`psram_clk -> soc_clk` `+4.005 ns`，`psram_rx_clk -> psram_clk` `+1.706 ns`。
-   - **Routed 资源占用（125 MHz 版）**：整片 **`6,641 LUT`**（Logic `5,958` + LUTRAM `680` + SRL `3`，占 35T 约 **31.9%**）/ **`4,829 FF`**（11.6%）/ **`32 RAMB36 + 5 RAMB18`**（等效 34.5 块 BRAM36，占 69%）/ **`4 DSP48`**：
-     - `u_cpu`（16 KB I/D$ + RV Debug）：`2,735 LUT / 1,949 FF / 8 RAMB36 + 4 RAMB18 / 4 DSP`（其中 Debug 仅占 `289 LUT / 413 FF / 0 BRAM`）；
-     - `u_l2_cache`（64 KB 统一 WB L2）：`557 LUT / 295 FF / 16 RAMB36 + 1 RAMB18`；
-     - `u_axi4_to_native`：`1,282 LUT / 1,252 FF / 0 BRAM`；
-     - `u_core`：`842 LUT / 315 FF / 0 BRAM`；
-     - `u_native_cdc`：`629 LUT / 297 FF / 0 BRAM`；
-     - `u_phy`：`238 LUT / 164 FF / 0 BRAM`；
-     - `u_mmio`：`215 LUT / 269 FF`；
-     - `u_xbar`：`88 LUT / 41 FF`；
-     - `u_bootrom`（32 KB）：`9 LUT / 26 FF / 8 RAMB36`。
+3. **Vivado 2018.3 实现实测（`xc7a35tcsg325-2`, `vexriscv_psram_board_top`, `16KB L1 + 64KB L2 WB + 256B DMA + BSCANE2 Debug`）**：
+   - **125 MHz 主频全收敛**（切断 `axi4_l2_wb_cache` `s_axi_wready` 对 `aw_oob` 及 `rv_axi4_xbar` `ar_dec -> arready` 组合依赖、`use_soc_r` 加 `max_fanout=32`、启用 `Performance_ExplorePostRoutePhysOpt`；`0 Errors / 0 Critical Warnings`，`All user specified timing constraints are met`，`No ASYNC_REG = 0`，单轮完整构建约 `4.1 min`）：
+     - 全局：**`WNS = +0.077 ns`**（`TNS = 0`）、**`WHS = +0.048 ns`**（`THS = 0`）、`WPWS = +2.680 ns`；
+     - `soc_clk_unbuf`（**125.00 MHz**）：**`WNS = +0.077 ns`**、`WHS = +0.049 ns`；
+     - `psram_clk_unbuf`（**131.25 MHz**）：**`WNS = +0.704 ns`**、`WHS = +0.048 ns`；
+     - `jtag_tck`（10 MHz `BSCANE2`）：`WNS = +94.986 ns`、`WHS = +0.105 ns`，与 `soc_clk` 跨时钟域 100% Safe；
+     - 跨时钟：`soc_clk -> psram_clk` `+3.952 ns`，`psram_clk -> soc_clk` `+3.714 ns`，`psram_rx_clk -> psram_clk` `+0.996 ns`。
+   - **Routed 资源占用（125 MHz + DMA 版）**：整片 **`7,754 LUT`**（Logic `7,069` + LUTRAM `682` + SRL `3`，占 35T 约 **37.3%**）/ **`5,574 FF`**（13.4%）/ **`32 RAMB36 + 6 RAMB18`**（等效 35.0 块 BRAM36，占 70%）/ **`4 DSP48`**：
+     - `u_cpu`（16 KB I/D$ + RV Debug）：`2,854 LUT / 1,949 FF / 8 RAMB36 + 4 RAMB18 / 4 DSP`（其中 Debug 仅占 `289 LUT / 413 FF / 0 BRAM`）；
+     - `u_l2_cache`（64 KB 统一 WB L2）：`394 LUT / 295 FF / 16 RAMB36 + 1 RAMB18`；
+     - `u_psram_dma`（256B 突发 DMA + 2 KB FIFO）：`626 LUT / 361 FF / 1 RAMB18`；
+     - `u_psram_arb`（2:1 AXI4 仲裁器）：`14 LUT / 12 FF / 0 BRAM`；
+     - `u_axi4_to_native`：`1,607 LUT / 1,505 FF / 0 BRAM`；
+     - `u_core`：`840 LUT / 317 FF / 0 BRAM`；
+     - `u_native_cdc`：`627 LUT / 299 FF / 0 BRAM`；
+     - `u_phy`：`237 LUT / 164 FF / 0 BRAM`；
+     - `u_mmio`：`349 LUT / 375 FF`；
+     - `u_xbar`：`85 LUT / 41 FF`；
+     - `u_bootrom`（32 KB）：`23 LUT / 26 FF / 8 RAMB36`。
 4. **实板多阶段优化与 125 MHz 实测对比（`19E80DA` SRAM 烧录 + `COM17` 实测，2026-12-23）**：
 
    | 测试指标（代码+数据全在 PSRAM） | 初始版（100 MHz, 4 KB L1 WT） | L2 优化版（100 MHz, 16K L1 + 64K L2） | **125 MHz 版（16K L1 + 64K L2）** | 累计提升 |
@@ -140,6 +153,14 @@
    | **大内存** | `Sobel-1MP`（1024×1024 灰度图边缘检测，`2.0 MiB`） | uint8 | **`576.44 ms`** | `L2 97.84%` | `0.71` |
    | **大内存** | `A* 512×512`（机器人栅格地图最短路径，`3.25 MiB`） | uint32/heap | **`2,193.19 ms`** | `L2 90.39%` | `0.19` |
    | **大内存** | `RadixSort-768K`（786,432×u32 4 趟排序，`6.0 MiB`） | uint32 | **`3,672.19 ms`** | `L2 88.25%` | `0.17` |
+6. **256B 突发 AXI4 DMA 实板满速基准（`soc/sdk/examples/05_dma_bench`，`19E80DA` + `COM17` 动态加载实测，2026-12-23）**：
+
+   | DMA 测试项（旁路 L2，125 MHz `soc_clk` <-> 131.25 MHz `psram_clk`） | 硬件周期数 | 耗时 | 实测带宽 | 校验结果 |
+   | :--- | :--- | :--- | :--- | :--- |
+   | **`DMA FILL 4 MiB`**（`inc=1`，256B 突发 4-in-flight） | `8,395,052` | `67.16 ms` | **`62.45 MB/s`**（写满物理带宽，较 CPU `15.21 MB/s` 快 **4.11×**） | **PASS** |
+   | **`DMA READ 4 MiB`**（`READ_SUM`，256B 突发 2-in-flight） | `8,488,703` | `67.91 ms` | **`61.76 MB/s`**（较 CPU `19.45 MB/s` 快 **3.18×**） | **PASS**（XOR 精确一致） |
+   | **`DMA COPY 3.5 MiB`**（`0x8004_0000 -> 0x803C_0000` 并发搬运） | `14,772,923` | `118.18 ms` | **`31.05 MB/s` 拷贝**（**`62.10 MB/s`** 总线总吞吐） | **PASS**（目的区复核一致） |
+   | **`CPU <-> DMA` 一致性 + `4,100 B` 尾块**（`16×256 + 4 B`） | — | — | 含 `soc_l2_flush` + L1 驱逐及首/中/尾字抽检 | **PASS**（`cpu_errs = 0`） |
 
 ---
 

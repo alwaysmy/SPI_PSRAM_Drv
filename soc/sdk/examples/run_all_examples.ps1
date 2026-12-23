@@ -14,7 +14,7 @@ $Loader  = Join-Path $SocDir "tools\uart_load.py"
 . (Join-Path $SdkDir "toolchain\toolchain.ps1")
 $tc = Get-VexToolchain
 
-$suites = @("01_dsp_suite", "02_control_suite", "03_kinematics_suite", "04_big_ram_suite")
+$suites = @("01_dsp_suite", "02_control_suite", "03_kinematics_suite", "04_big_ram_suite", "05_dma_bench")
 foreach ($s in $suites) {
     $dir = Join-Path $ExRoot $s
     $out = Join-Path $dir "build"

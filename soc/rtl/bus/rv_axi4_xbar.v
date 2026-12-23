@@ -247,16 +247,15 @@ module rv_axi4_xbar #(
     assign s1_arid = s1_arid_r;    assign s1_araddr = s1_araddr_r; assign s1_arlen = s1_arlen_r; assign s1_arsize = s1_arsize_r; assign s1_arburst = s1_arburst_r;
     assign s2_arid = sel_arid_ext; assign s2_araddr = sel_araddr; assign s2_arlen = sel_arlen; assign s2_arsize = sel_arsize; assign s2_arburst = sel_arburst;
 
-    assign s0_arvalid = !rd_active && pick_v && (ar_dec == SLV_ROM);
+    assign s0_arvalid = !rd_active && !s1_ar_v && s2_arready && pick_v && (ar_dec == SLV_ROM);
     assign s1_arvalid = s1_ar_v;
-    assign s2_arvalid = !rd_active && pick_v && (ar_dec == SLV_MMIO);
+    assign s2_arvalid = !rd_active && !s1_ar_v && s0_arready && pick_v && (ar_dec == SLV_MMIO);
 
-    wire sel_arready = (ar_dec == SLV_ROM)   ? s0_arready :
-                       (ar_dec == SLV_PSRAM) ? !s1_ar_v   :
-                       (ar_dec == SLV_MMIO)  ? s2_arready : 1'b1;
+    // 切断 ar_dec -> m0/m1_arready 组合路径（释放 125MHz CPU 关键路径）
+    wire all_ar_ready = !rd_active && !s1_ar_v && s0_arready && s2_arready;
 
-    assign m0_arready = !rd_active && !pick_m1 && m0_arvalid && sel_arready;
-    assign m1_arready = !rd_active &&  pick_m1 && m1_arvalid && sel_arready;
+    assign m0_arready = all_ar_ready && (!m1_arvalid || !rd_prio);
+    assign m1_arready = all_ar_ready && (!m0_arvalid ||  rd_prio);
 
     wire active_rready = rd_mst ? m1_rready : m0_rready;
     assign s0_rready   = rd_active && (rd_slv == SLV_ROM)   && active_rready;
@@ -310,7 +309,7 @@ module rv_axi4_xbar #(
                 s1_ar_v <= 1'b0;
 
             if (!rd_active) begin
-                if (pick_v && sel_arready) begin
+                if (pick_v && all_ar_ready) begin
                     rd_active  <= 1'b1;
                     rd_mst     <= pick_m1;
                     rd_slv     <= ar_dec;

@@ -75,6 +75,20 @@ module axi4_mmio_regs #(
     input  wire [31:0]         l2_stat_misses,
     input  wire [31:0]         l2_stat_wb,
 
+    // ---- 256B 突发 PSRAM DMA 控制与状态（soc_clk 域）----
+    output reg                 dma_start,
+    output reg  [1:0]          dma_mode,
+    output reg                 dma_fill_inc,
+    output reg  [22:0]         dma_src,
+    output reg  [22:0]         dma_dst,
+    output reg  [23:0]         dma_len_bytes,
+    output reg  [31:0]         dma_fill_val,
+    input  wire                dma_busy,
+    input  wire                dma_done,
+    input  wire                dma_err,
+    input  wire [31:0]         dma_cycles,
+    input  wire [31:0]         dma_result,
+
     // ---- 仿真观测口 ----
     output reg                 sim_ctrl_wr,
     output reg  [31:0]         sim_ctrl_data
@@ -178,7 +192,15 @@ module axi4_mmio_regs #(
         input        f_l2_busy,
         input [31:0] f_l2_hits,
         input [31:0] f_l2_misses,
-        input [31:0] f_l2_wb
+        input [31:0] f_l2_wb,
+        input [22:0] f_dma_src,
+        input [22:0] f_dma_dst,
+        input [23:0] f_dma_len,
+        input [31:0] f_dma_fill,
+        input [2:0]  f_dma_cfg,
+        input [2:0]  f_dma_stat,
+        input [31:0] f_dma_cyc,
+        input [31:0] f_dma_res
     );
         begin
             case (off)
@@ -192,6 +214,14 @@ module axi4_mmio_regs #(
                 8'h38: f_read_reg = f_l2_hits;
                 8'h3C: f_read_reg = f_l2_misses;
                 8'h40: f_read_reg = f_l2_wb;
+                8'h50: f_read_reg = {9'd0, f_dma_src};
+                8'h54: f_read_reg = {9'd0, f_dma_dst};
+                8'h58: f_read_reg = {8'd0, f_dma_len};
+                8'h5C: f_read_reg = f_dma_fill;
+                8'h60: f_read_reg = {28'd0, f_dma_cfg, 1'b0};
+                8'h64: f_read_reg = {29'd0, f_dma_stat};
+                8'h68: f_read_reg = f_dma_cyc;
+                8'h6C: f_read_reg = f_dma_res;
                 8'hF0: f_read_reg = f_sim;
                 default: f_read_reg = 32'd0;
             endcase
@@ -221,12 +251,20 @@ module axi4_mmio_regs #(
             l2_flush_req  <= 1'b0;
             l2_flush_inv  <= 1'b0;
             l2_stat_clr   <= 1'b0;
+            dma_start     <= 1'b0;
+            dma_mode      <= 2'b00;
+            dma_fill_inc  <= 1'b0;
+            dma_src       <= 23'd0;
+            dma_dst       <= 23'd0;
+            dma_len_bytes <= 24'd0;
+            dma_fill_val  <= 32'd0;
             sim_ctrl_wr   <= 1'b0;
             sim_ctrl_data <= 32'd0;
         end else begin
             sim_ctrl_wr  <= 1'b0;
             l2_flush_req <= 1'b0;
             l2_stat_clr  <= 1'b0;
+            dma_start    <= 1'b0;
 
             // UART TX 握手管理：保持 tx_en_r 至 tx_core_busy 置起，再清零，tx_core_done 清 tx_pend
             if (tx_core_busy)
@@ -267,6 +305,16 @@ module axi4_mmio_regs #(
                         if (s_axi_wdata[2])
                             l2_stat_clr <= 1'b1;
                     end
+                    8'h50: dma_src       <= s_axi_wdata[22:0];
+                    8'h54: dma_dst       <= s_axi_wdata[22:0];
+                    8'h58: dma_len_bytes <= s_axi_wdata[23:0];
+                    8'h5C: dma_fill_val  <= s_axi_wdata;
+                    8'h60: begin
+                        dma_mode     <= s_axi_wdata[2:1];
+                        dma_fill_inc <= s_axi_wdata[3];
+                        if (s_axi_wdata[0])
+                            dma_start <= 1'b1;
+                    end
                     8'hF0: begin
                         sim_ctrl_wr   <= 1'b1;
                         sim_ctrl_data <= s_axi_wdata;
@@ -286,7 +334,9 @@ module axi4_mmio_regs #(
                 if (rd_active) begin
                     s_axi_rdata <= f_read_reg(rd_off, tx_busy_mmio, rx_valid, rx_ferr_r, rx_latch,
                                               psram_init_done, cal_pass_s2, dbg_info_s2, cycle_cnt, led, sim_ctrl_data,
-                                              l2_flush_busy, l2_stat_hits, l2_stat_misses, l2_stat_wb);
+                                              l2_flush_busy, l2_stat_hits, l2_stat_misses, l2_stat_wb,
+                                              dma_src, dma_dst, dma_len_bytes, dma_fill_val, {dma_fill_inc, dma_mode},
+                                              {dma_err, dma_done, dma_busy}, dma_cycles, dma_result);
                     s_axi_rlast <= (rd_rem == 8'd0);
                     if (rd_rem == 8'd0) rd_active <= 1'b0;
                     else begin
@@ -303,7 +353,9 @@ module axi4_mmio_regs #(
                 s_axi_rid    <= s_axi_arid;
                 s_axi_rdata  <= f_read_reg(s_axi_araddr[7:0], tx_busy_mmio, rx_valid, rx_ferr_r, rx_latch,
                                            psram_init_done, cal_pass_s2, dbg_info_s2, cycle_cnt, led, sim_ctrl_data,
-                                           l2_flush_busy, l2_stat_hits, l2_stat_misses, l2_stat_wb);
+                                           l2_flush_busy, l2_stat_hits, l2_stat_misses, l2_stat_wb,
+                                           dma_src, dma_dst, dma_len_bytes, dma_fill_val, {dma_fill_inc, dma_mode},
+                                           {dma_err, dma_done, dma_busy}, dma_cycles, dma_result);
                 s_axi_rvalid <= 1'b1;
                 s_axi_rlast  <= (s_axi_arlen == 8'd0);
                 if (s_axi_araddr[7:0] == 8'h08)

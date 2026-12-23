@@ -263,6 +263,81 @@ module vexriscv_psram_soc #(
         .stat_wb       (l2_stat_wb)
     );
 
+    // ---- 256B 突发 AXI4 DMA（旁路 L2）+ 2:1 AXI4 仲裁器 -> u_psram ----
+    wire        dma_start, dma_fill_inc, dma_busy, dma_done, dma_err;
+    wire [1:0]  dma_mode;
+    wire [22:0] dma_src, dma_dst;
+    wire [23:0] dma_len_bytes;
+    wire [31:0] dma_fill_val, dma_cycles, dma_result;
+
+    wire [3:0]  dm_awid, dm_bid, dm_arid, dm_rid;
+    wire [22:0] dm_awaddr, dm_araddr;
+    wire [31:0] dm_wdata, dm_rdata;
+    wire [7:0]  dm_awlen, dm_arlen;
+    wire [2:0]  dm_awsize, dm_arsize;
+    wire [1:0]  dm_awburst, dm_bresp, dm_arburst, dm_rresp;
+    wire [3:0]  dm_wstrb;
+    wire        dm_awvalid, dm_awready, dm_wvalid, dm_wready, dm_wlast, dm_bvalid, dm_bready;
+    wire        dm_arvalid, dm_arready, dm_rvalid, dm_rready, dm_rlast;
+
+    axi4_psram_dma #(
+        .ADDR_WIDTH (23),
+        .ID_WIDTH   (4)
+    ) u_psram_dma (
+        .clk           (sys_clk),
+        .rst_n         (sys_rst_n),
+        .cfg_start     (dma_start),
+        .cfg_mode      (dma_mode),
+        .cfg_fill_inc  (dma_fill_inc),
+        .cfg_src       (dma_src),
+        .cfg_dst       (dma_dst),
+        .cfg_len_bytes (dma_len_bytes),
+        .cfg_fill_val  (dma_fill_val),
+        .dma_busy      (dma_busy),
+        .dma_done      (dma_done),
+        .dma_err       (dma_err),
+        .dma_cycles    (dma_cycles),
+        .dma_result    (dma_result),
+        .m_axi_awid    (dm_awid), .m_axi_awaddr(dm_awaddr), .m_axi_awlen(dm_awlen), .m_axi_awsize(dm_awsize), .m_axi_awburst(dm_awburst), .m_axi_awvalid(dm_awvalid), .m_axi_awready(dm_awready),
+        .m_axi_wdata   (dm_wdata), .m_axi_wstrb(dm_wstrb), .m_axi_wlast(dm_wlast), .m_axi_wvalid(dm_wvalid), .m_axi_wready(dm_wready),
+        .m_axi_bid     (dm_bid), .m_axi_bresp(dm_bresp), .m_axi_bvalid(dm_bvalid), .m_axi_bready(dm_bready),
+        .m_axi_arid    (dm_arid), .m_axi_araddr(dm_araddr), .m_axi_arlen(dm_arlen), .m_axi_arsize(dm_arsize), .m_axi_arburst(dm_arburst), .m_axi_arvalid(dm_arvalid), .m_axi_arready(dm_arready),
+        .m_axi_rid     (dm_rid), .m_axi_rdata(dm_rdata), .m_axi_rresp(dm_rresp), .m_axi_rlast(dm_rlast), .m_axi_rvalid(dm_rvalid), .m_axi_rready(dm_rready)
+    );
+
+    wire [3:0]  pm_awid, pm_bid, pm_arid, pm_rid;
+    wire [22:0] pm_awaddr, pm_araddr;
+    wire [31:0] pm_wdata, pm_rdata;
+    wire [7:0]  pm_awlen, pm_arlen;
+    wire [2:0]  pm_awsize, pm_arsize;
+    wire [1:0]  pm_awburst, pm_bresp, pm_arburst, pm_rresp;
+    wire [3:0]  pm_wstrb;
+    wire        pm_awvalid, pm_awready, pm_wvalid, pm_wready, pm_wlast, pm_bvalid, pm_bready;
+    wire        pm_arvalid, pm_arready, pm_rvalid, pm_rready, pm_rlast;
+
+    axi4_psram_arb #(
+        .ADDR_WIDTH (23),
+        .ID_WIDTH   (4)
+    ) u_psram_arb (
+        .clk        (sys_clk),
+        .rst_n      (sys_rst_n),
+        .m0_awid    (l2_awid), .m0_awaddr(l2_awaddr), .m0_awlen(l2_awlen), .m0_awsize(l2_awsize), .m0_awburst(l2_awburst), .m0_awvalid(l2_awvalid), .m0_awready(l2_awready),
+        .m0_wdata   (l2_wdata), .m0_wstrb(l2_wstrb), .m0_wlast(l2_wlast), .m0_wvalid(l2_wvalid), .m0_wready(l2_wready),
+        .m0_bid     (l2_bid), .m0_bresp(l2_bresp), .m0_bvalid(l2_bvalid), .m0_bready(l2_bready),
+        .m0_arid    (l2_arid), .m0_araddr(l2_araddr), .m0_arlen(l2_arlen), .m0_arsize(l2_arsize), .m0_arburst(l2_arburst), .m0_arvalid(l2_arvalid), .m0_arready(l2_arready),
+        .m0_rid     (l2_rid), .m0_rdata(l2_rdata), .m0_rresp(l2_rresp), .m0_rlast(l2_rlast), .m0_rvalid(l2_rvalid), .m0_rready(l2_rready),
+        .m1_awid    (dm_awid), .m1_awaddr(dm_awaddr), .m1_awlen(dm_awlen), .m1_awsize(dm_awsize), .m1_awburst(dm_awburst), .m1_awvalid(dm_awvalid), .m1_awready(dm_awready),
+        .m1_wdata   (dm_wdata), .m1_wstrb(dm_wstrb), .m1_wlast(dm_wlast), .m1_wvalid(dm_wvalid), .m1_wready(dm_wready),
+        .m1_bid     (dm_bid), .m1_bresp(dm_bresp), .m1_bvalid(dm_bvalid), .m1_bready(dm_bready),
+        .m1_arid    (dm_arid), .m1_araddr(dm_araddr), .m1_arlen(dm_arlen), .m1_arsize(dm_arsize), .m1_arburst(dm_arburst), .m1_arvalid(dm_arvalid), .m1_arready(dm_arready),
+        .m1_rid     (dm_rid), .m1_rdata(dm_rdata), .m1_rresp(dm_rresp), .m1_rlast(dm_rlast), .m1_rvalid(dm_rvalid), .m1_rready(dm_rready),
+        .s_awid     (pm_awid), .s_awaddr(pm_awaddr), .s_awlen(pm_awlen), .s_awsize(pm_awsize), .s_awburst(pm_awburst), .s_awvalid(pm_awvalid), .s_awready(pm_awready),
+        .s_wdata    (pm_wdata), .s_wstrb(pm_wstrb), .s_wlast(pm_wlast), .s_wvalid(pm_wvalid), .s_wready(pm_wready),
+        .s_bid      (pm_bid), .s_bresp(pm_bresp), .s_bvalid(pm_bvalid), .s_bready(pm_bready),
+        .s_arid     (pm_arid), .s_araddr(pm_araddr), .s_arlen(pm_arlen), .s_arsize(pm_arsize), .s_arburst(pm_arburst), .s_arvalid(pm_arvalid), .s_arready(pm_arready),
+        .s_rid      (pm_rid), .s_rdata(pm_rdata), .s_rresp(pm_rresp), .s_rlast(pm_rlast), .s_rvalid(pm_rvalid), .s_rready(pm_rready)
+    );
+
     psram_axi4_async_wrap #(
         .DATA_WIDTH        (32),
         .ADDR_WIDTH        (23),
@@ -276,35 +351,35 @@ module vexriscv_psram_soc #(
     ) u_psram (
         .sys_clk       (sys_clk),
         .sys_rst_n     (sys_rst_n),
-        .awid          (l2_awid),
-        .awaddr        (l2_awaddr),
-        .awlen         (l2_awlen),
-        .awsize        (l2_awsize),
-        .awburst       (l2_awburst),
-        .awvalid       (l2_awvalid),
-        .awready       (l2_awready),
-        .wdata         (l2_wdata),
-        .wstrb         (l2_wstrb),
-        .wlast         (l2_wlast),
-        .wvalid        (l2_wvalid),
-        .wready        (l2_wready),
-        .bid           (l2_bid),
-        .bresp         (l2_bresp),
-        .bvalid        (l2_bvalid),
-        .bready        (l2_bready),
-        .arid          (l2_arid),
-        .araddr        (l2_araddr),
-        .arlen         (l2_arlen),
-        .arsize        (l2_arsize),
-        .arburst       (l2_arburst),
-        .arvalid       (l2_arvalid),
-        .arready       (l2_arready),
-        .rid           (l2_rid),
-        .rdata         (l2_rdata),
-        .rresp         (l2_rresp),
-        .rlast         (l2_rlast),
-        .rvalid        (l2_rvalid),
-        .rready        (l2_rready),
+        .awid          (pm_awid),
+        .awaddr        (pm_awaddr),
+        .awlen         (pm_awlen),
+        .awsize        (pm_awsize),
+        .awburst       (pm_awburst),
+        .awvalid       (pm_awvalid),
+        .awready       (pm_awready),
+        .wdata         (pm_wdata),
+        .wstrb         (pm_wstrb),
+        .wlast         (pm_wlast),
+        .wvalid        (pm_wvalid),
+        .wready        (pm_wready),
+        .bid           (pm_bid),
+        .bresp         (pm_bresp),
+        .bvalid        (pm_bvalid),
+        .bready        (pm_bready),
+        .arid          (pm_arid),
+        .araddr        (pm_araddr),
+        .arlen         (pm_arlen),
+        .arsize        (pm_arsize),
+        .arburst       (pm_arburst),
+        .arvalid       (pm_arvalid),
+        .arready       (pm_arready),
+        .rid           (pm_rid),
+        .rdata         (pm_rdata),
+        .rresp         (pm_rresp),
+        .rlast         (pm_rlast),
+        .rvalid        (pm_rvalid),
+        .rready        (pm_rready),
         .init_done     (init_done_sys),
         .ram_clk       (ram_clk),
         .ram_rst_n     (ram_rst_n),
@@ -354,6 +429,18 @@ module vexriscv_psram_soc #(
         .l2_stat_hits      (l2_stat_hits),
         .l2_stat_misses    (l2_stat_misses),
         .l2_stat_wb        (l2_stat_wb),
+        .dma_start         (dma_start),
+        .dma_mode          (dma_mode),
+        .dma_fill_inc      (dma_fill_inc),
+        .dma_src           (dma_src),
+        .dma_dst           (dma_dst),
+        .dma_len_bytes     (dma_len_bytes),
+        .dma_fill_val      (dma_fill_val),
+        .dma_busy          (dma_busy),
+        .dma_done          (dma_done),
+        .dma_err           (dma_err),
+        .dma_cycles        (dma_cycles),
+        .dma_result        (dma_result),
         .sim_ctrl_wr       (sim_ctrl_wr),
         .sim_ctrl_data     (sim_ctrl_data)
     );

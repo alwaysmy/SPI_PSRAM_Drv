@@ -23,7 +23,20 @@
 #define L2_HITS         (*(volatile uint32_t *)(MMIO_BASE + 0x38u))
 #define L2_MISSES       (*(volatile uint32_t *)(MMIO_BASE + 0x3Cu))
 #define L2_WB           (*(volatile uint32_t *)(MMIO_BASE + 0x40u))
+/* ---- 256B 突发 PSRAM DMA 寄存器（旁路 L2 直连 PSRAM 物理口）---- */
+#define DMA_SRC         (*(volatile uint32_t *)(MMIO_BASE + 0x50u))
+#define DMA_DST         (*(volatile uint32_t *)(MMIO_BASE + 0x54u))
+#define DMA_LEN         (*(volatile uint32_t *)(MMIO_BASE + 0x58u))
+#define DMA_FILL        (*(volatile uint32_t *)(MMIO_BASE + 0x5Cu))
+#define DMA_CTRL        (*(volatile uint32_t *)(MMIO_BASE + 0x60u))
+#define DMA_STATUS      (*(volatile uint32_t *)(MMIO_BASE + 0x64u))
+#define DMA_CYCLES      (*(volatile uint32_t *)(MMIO_BASE + 0x68u))
+#define DMA_RESULT      (*(volatile uint32_t *)(MMIO_BASE + 0x6Cu))
 #define SIM_CTRL        (*(volatile uint32_t *)(MMIO_BASE + 0xF0u))
+
+#define DMA_MODE_FILL     0u
+#define DMA_MODE_READ_SUM 1u
+#define DMA_MODE_COPY     2u
 
 /* ---- 64-bit 硬件性能计数器 ---- */
 static inline uint64_t soc_mcycle(void) {
@@ -54,6 +67,39 @@ static inline void soc_l2_flush(int invalidate) {
 
 static inline void soc_l2_stat_reset(void) {
     L2_CTRL = 4u;
+}
+
+/* ---- 256B 突发 PSRAM DMA 辅助函数（旁路 L2，调用前后需按需刷盘/失效 L2）---- */
+static inline int soc_dma_wait(void) {
+    while (DMA_STATUS & 1u) { }
+    return ((DMA_STATUS & 4u) == 0u) ? 0 : -1; /* bit2 = dma_err */
+}
+
+static inline int soc_dma_fill(uint32_t dst_addr, uint32_t len_bytes, uint32_t val, int inc) {
+    DMA_DST  = dst_addr & 0x007FFFFCu;
+    DMA_LEN  = len_bytes & 0x00FFFFFCu;
+    DMA_FILL = val;
+    DMA_CTRL = 1u | (DMA_MODE_FILL << 1) | (inc ? (1u << 3) : 0u);
+    return soc_dma_wait();
+}
+
+static inline int soc_dma_read_sum(uint32_t src_addr, uint32_t len_bytes, uint32_t *out_xor) {
+    DMA_SRC  = src_addr & 0x007FFFFCu;
+    DMA_LEN  = len_bytes & 0x00FFFFFCu;
+    DMA_CTRL = 1u | (DMA_MODE_READ_SUM << 1);
+    int rc = soc_dma_wait();
+    if (out_xor) *out_xor = DMA_RESULT;
+    return rc;
+}
+
+static inline int soc_dma_copy(uint32_t src_addr, uint32_t dst_addr, uint32_t len_bytes, uint32_t *out_xor) {
+    DMA_SRC  = src_addr & 0x007FFFFCu;
+    DMA_DST  = dst_addr & 0x007FFFFCu;
+    DMA_LEN  = len_bytes & 0x00FFFFFCu;
+    DMA_CTRL = 1u | (DMA_MODE_COPY << 1);
+    int rc = soc_dma_wait();
+    if (out_xor) *out_xor = DMA_RESULT;
+    return rc;
 }
 
 /* ---- 极简轮询串口辅助 ---- */

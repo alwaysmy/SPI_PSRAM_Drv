@@ -23,7 +23,9 @@ set rtl_srcs [list \
   "$PRJ_DIR/soc/rtl/periph/simple_uart_rx.v" \
   "$PRJ_DIR/soc/rtl/periph/axi4_bootrom.v" \
   "$PRJ_DIR/soc/rtl/periph/axi4_mmio_regs.v" \
+  "$PRJ_DIR/soc/rtl/periph/axi4_psram_dma.v" \
   "$PRJ_DIR/soc/rtl/bus/axi4_l2_wb_cache.v" \
+  "$PRJ_DIR/soc/rtl/bus/axi4_psram_arb.v" \
   "$PRJ_DIR/soc/rtl/bus/rv_axi4_xbar.v" \
   "$PRJ_DIR/soc/rtl/vexriscv_psram_board_top.v" \
 ]
@@ -56,7 +58,7 @@ if {[get_property PROGRESS [get_runs synth_1]] ne "100%"} {
     exit 1
 }
 
-set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED true [get_runs impl_1]
+set_property strategy Performance_ExplorePostRoutePhysOpt [get_runs impl_1]
 set_property STEPS.WRITE_BITSTREAM.ARGS.BIN_FILE true [get_runs impl_1]
 launch_runs impl_1 -to_step write_bitstream -jobs 8
 wait_on_run impl_1
