@@ -10,7 +10,8 @@
 soc/
 ├── docs/
 │   ├── DESIGN_VEXRISCV_PSRAM_SOC.md   # 硬件架构、时序/资源与实板跑分报告
-│   └── SDK_DEV_GUIDE.md               # 本文档：SDK、工具链、模板与调试说明
+│   ├── SDK_DEV_GUIDE.md               # 本文档：SDK、工具链、模板与调试说明
+│   └── QUICKREF_CHEATSHEET.md         # 一页纸开发、烧录、回归与调试速查卡
 ├── sdk/
 │   ├── toolchain/
 │   │   ├── toolchain.ps1              # 自动定位 GCC / GDB / OpenOCD / Python
