@@ -8,6 +8,10 @@ _app_start:
     addi sp, sp, -16
     sw   ra, 12(sp)
 
+    /* 开启硬件 FPU (mstatus.FS = 01 Initial，无 FPU 核上 WARL 安全忽略) */
+    li   t0, 0x2000
+    csrs mstatus, t0
+
     /* 清零应用自己的 .bss */
     la   t0, _sbss
     la   t1, _ebss

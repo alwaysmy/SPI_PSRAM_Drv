@@ -1,6 +1,8 @@
 param(
     [string]$Opt = "-O2",
-    [string]$OutName = "app"
+    [string]$OutName = "app",
+    [string]$Arch = "rv32imafc",
+    [string]$Abi = "ilp32f"
 )
 $ErrorActionPreference = "Stop"
 $AppDir = $PSScriptRoot
@@ -21,7 +23,7 @@ $srcFiles += @(Get-ChildItem $AppDir -Filter "*.S" | ForEach-Object { $_.FullNam
 $srcFiles += @(Get-ChildItem $AppDir -Filter "*.c" | ForEach-Object { $_.FullName })
 
 $gccArgs = @(
-    "-march=rv32imac", "-mabi=ilp32", $Opt, "-g",
+    "-march=$Arch", "-mabi=$Abi", $Opt, "-g",
     "-ffreestanding", "-nostdlib", "-nostartfiles",
     "-Wall", "-Wextra", "-I$IncDir",
     "-T", (Join-Path $AppDir "app_psram.ld")

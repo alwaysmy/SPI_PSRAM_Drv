@@ -1,6 +1,8 @@
 param(
     [string]$Port = "COM17",
     [string]$Opt = "-O2",
+    [string]$Arch = "rv32imafc",
+    [string]$Abi = "ilp32f",
     [switch]$BuildOnly
 )
 $ErrorActionPreference = "Stop"
@@ -22,9 +24,9 @@ foreach ($s in $suites) {
     $elf = Join-Path $out "$s.elf"
     $bin = Join-Path $out "$s.bin"
 
-    Write-Host "`n>>> Building $s ($Opt) ..." -ForegroundColor Cyan
+    Write-Host "`n>>> Building $s ($Arch/$Abi $Opt) ..." -ForegroundColor Cyan
     $gccArgs = @(
-        "-march=rv32imac", "-mabi=ilp32", $Opt, "-g",
+        "-march=$Arch", "-mabi=$Abi", $Opt, "-g",
         "-ffreestanding", "-nostdlib", "-nostartfiles",
         "-Wall", "-Wextra", "-I$IncDir",
         "-T", (Join-Path $TplDir "app_psram.ld"),

@@ -4,6 +4,7 @@ import spinal.core._
 import spinal.lib._
 import spinal.lib.bus.amba4.axi.{Axi4ReadOnly, Axi4SpecRenamer}
 import spinal.lib.cpu.riscv.debug.DebugTransportModuleParameter
+import vexriscv.ip.fpu.FpuParameter
 import vexriscv.ip.{DataCacheConfig, InstructionCacheConfig}
 import vexriscv.plugin._
 import vexriscv.{Riscv, VexRiscv, VexRiscvConfig, plugin}
@@ -97,7 +98,7 @@ object GenPsramRv32Axi4 {
               marchid = null,
               mimpid = null,
               mhartid = BigInt(0),
-              misaExtensionsInit = Riscv.misaToInt("imac"),
+              misaExtensionsInit = Riscv.misaToInt("imafc"),
               misaAccess = CsrAccess.READ_ONLY,
               mtvecAccess = CsrAccess.READ_WRITE,
               mtvecInit = 0x00000020L,
@@ -114,6 +115,15 @@ object GenPsramRv32Axi4 {
               uinstretAccess = CsrAccess.NONE,
               withPrivilegedDebug = true,
               debugTriggers = 2
+            )
+          ),
+          new FpuPlugin(
+            externalFpu = false,
+            simHalt = false,
+            p = FpuParameter(
+              withDouble = false,
+              asyncRegFile = false,
+              schedulerM2sPipe = true
             )
           ),
           new EmbeddedRiscvJtag(

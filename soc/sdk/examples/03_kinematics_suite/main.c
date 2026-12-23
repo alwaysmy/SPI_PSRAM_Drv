@@ -13,9 +13,14 @@
 #define PI_F      3.14159265f
 #define HALF_PI_F 1.57079632f
 
-/* 轻量无 libm 依赖的快速浮点初等函数（适合裸机软核） */
+/* 轻量无 libm 依赖的快速浮点初等函数（开启 RV32F 硬件 FPU 时自动使用单条 fsqrt.s 指令） */
 static float fast_sqrtf(float x) {
     if (x <= 0.0f) return 0.0f;
+#if defined(__riscv_flen) && (__riscv_flen >= 32)
+    float r;
+    __asm__ ("fsqrt.s %0, %1" : "=f"(r) : "f"(x));
+    return r;
+#else
     union { float f; uint32_t i; } u = { x };
     u.i = 0x1FBD1DF5u + (u.i >> 1);
     float y = u.f;
@@ -23,6 +28,7 @@ static float fast_sqrtf(float x) {
     y = 0.5f * (y + x / y);
     y = 0.5f * (y + x / y);
     return y;
+#endif
 }
 
 static void fast_sincosf(float x, float *s, float *c) {
@@ -170,7 +176,11 @@ static float scurve_eval(float t, float T_j, float T_a, float T_v, float jmax) {
 }
 
 int app_main(void) {
+#if defined(__riscv_flen) && (__riscv_flen >= 32)
+    soc_uart_puts("\n=== [03_KINEMATICS_SUITE] VexRiscv RV32IMAFC @ 125 MHz (PSRAM, hard-f32 FPU) ===\n");
+#else
     soc_uart_puts("\n=== [03_KINEMATICS_SUITE] VexRiscv RV32IMAC @ 125 MHz (PSRAM, soft-f32) ===\n");
+#endif
 
     /* 1. 6-DOF FK × 100 */
     float q[6] = { 0.3f, -0.7f, 1.1f, -0.4f, 0.8f, 0.2f };

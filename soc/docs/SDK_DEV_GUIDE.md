@@ -50,7 +50,7 @@ soc/
 2. 环境变量 `$env:VEX_RISCV_GCC_BIN`、`$env:VEX_OPENOCD_EXE`
 3. 本机默认安装路径（MounRiver WCH `RISC-V Embedded GCC12`、OpenOCD `0.12.0+`）与系统 `PATH`
 
-* **目标架构参数**：`-march=rv32imac -mabi=ilp32 -ffreestanding -nostdlib -nostartfiles`
+* **目标架构参数**：默认 `-march=rv32imafc -mabi=ilp32f -ffreestanding -nostdlib -nostartfiles`（硬件单精度 FPU，`start.S` 启动时自动置位 `mstatus.FS`；可通过 `-Arch rv32imac -Abi ilp32` 切回软浮点对比）
 * **串口脚本依赖**：`pip install pyserial`
 * **JTAG 驱动**：复用 Windows 原生 `ftd2xx.dll`（与 Vivado `hw_server` 共存，**不要**用 Zadig 替换为 WinUSB/libusbK）
 

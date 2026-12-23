@@ -66,7 +66,7 @@
 ## 3. CPU 核、64 KB L2 WB Cache 与调试架构
 
 * **VexRiscv 配置**（`soc/rtl/cpu/GenPsramRv32Axi4.scala` -> `soc/rtl/cpu/VexRiscvPsramAxi4.v`）：
-  * 指令集：**`RV32IMAC`**（`compressedGen=true`、`MulPlugin`、`DivPlugin`、`FullBarrelShifterPlugin(earlyInjection=true)`、`withLrSc=true`、`withAmo=true`）；
+  * 指令集：**`RV32IMAFC`**（`compressedGen=true`、`MulPlugin`、`DivPlugin`、`FullBarrelShifterPlugin(earlyInjection=true)`、`withLrSc=true`、`withAmo=true`、单精度硬件 FPU `FpuPlugin(externalFpu=false, FpuParameter(withDouble=false, asyncRegFile=false, schedulerM2sPipe=true))` 含 `FpuDiv` + `FpuSqrt`）；
   * L1 缓存：**16 KB I-Cache + 16 KB D-Cache**（1-way，**64 B Cache Line**，16-beat × 32-bit 突发，静态分支预测 `STATIC` 避免 `RV32C` 压缩指令下 `DYNAMIC_TARGET` redo 跳过问题）；
   * 官方 RISC-V 调试：`CsrPlugin(withPrivilegedDebug=true, ebreakGen=true, debugTriggers=2)` + `EmbeddedRiscvJtag(withTap=false, withTunneling=true)`，顶层直连 Xilinx **`BSCANE2 #(.JTAG_CHAIN(4))`** 复用板载 `19E80DA` JTAG（不额外占 IO）；
   * 总线：`iBusAxi`（Read-Only AXI4）与 `dBusAxi`（Full AXI4，`toAxi4Shared(stageCmd=false, pendingWritesMax=7)`）经 `Axi4SpecRenamer` 导出；
@@ -100,25 +100,25 @@
    - `[L]` 串口二进制加载器（协议：`VEX1` 魔数 + 目标地址 + 长度 + 入口 + payload + 32-bit 滚动校验和，接收后自动 `l2_flush + fence.i` 并跳转执行，结束后返回 BootROM 菜单）。
 2. **ModelSim 全栈仿真结果**（`soc/sim/run_soc_sim.ps1`，`100 MHz <-> 131.25 MHz`）：
    - T1–T4 全通过（`cycles = 0x0002E3A0`，较无 L2 时的 `0x00042F18` 减少约 85K 拍），串口实收 `215` 字符 `0` 帧错，PSRAM `protocol_errs = 0`。
-3. **Vivado 2018.3 实现实测（`xc7a35tcsg325-2`, `vexriscv_psram_board_top`, `16KB L1 + 64KB L2 WB + 256B DMA + BSCANE2 Debug`）**：
-   - **125 MHz 主频全收敛**（切断 `axi4_l2_wb_cache` `s_axi_wready` 对 `aw_oob` 及 `rv_axi4_xbar` `ar_dec -> arready` 组合依赖、`use_soc_r` 加 `max_fanout=32`、启用 `Performance_ExplorePostRoutePhysOpt`；`0 Errors / 0 Critical Warnings`，`All user specified timing constraints are met`，`No ASYNC_REG = 0`，单轮完整构建约 `4.1 min`）：
-     - 全局：**`WNS = +0.077 ns`**（`TNS = 0`）、**`WHS = +0.048 ns`**（`THS = 0`）、`WPWS = +2.680 ns`；
-     - `soc_clk_unbuf`（**125.00 MHz**）：**`WNS = +0.077 ns`**、`WHS = +0.049 ns`；
-     - `psram_clk_unbuf`（**131.25 MHz**）：**`WNS = +0.704 ns`**、`WHS = +0.048 ns`；
-     - `jtag_tck`（10 MHz `BSCANE2`）：`WNS = +94.986 ns`、`WHS = +0.105 ns`，与 `soc_clk` 跨时钟域 100% Safe；
-     - 跨时钟：`soc_clk -> psram_clk` `+3.952 ns`，`psram_clk -> soc_clk` `+3.714 ns`，`psram_rx_clk -> psram_clk` `+0.996 ns`。
-   - **Routed 资源占用（125 MHz + DMA 版）**：整片 **`7,754 LUT`**（Logic `7,069` + LUTRAM `682` + SRL `3`，占 35T 约 **37.3%**）/ **`5,574 FF`**（13.4%）/ **`32 RAMB36 + 6 RAMB18`**（等效 35.0 块 BRAM36，占 70%）/ **`4 DSP48`**：
-     - `u_cpu`（16 KB I/D$ + RV Debug）：`2,854 LUT / 1,949 FF / 8 RAMB36 + 4 RAMB18 / 4 DSP`（其中 Debug 仅占 `289 LUT / 413 FF / 0 BRAM`）；
-     - `u_l2_cache`（64 KB 统一 WB L2）：`394 LUT / 295 FF / 16 RAMB36 + 1 RAMB18`；
-     - `u_psram_dma`（256B 突发 DMA + 2 KB FIFO）：`626 LUT / 361 FF / 1 RAMB18`；
+3. **Vivado 2018.3 实现实测（`xc7a35tcsg325-2`, `vexriscv_psram_board_top`, `RV32IMAFC FPU + 16KB L1 + 64KB L2 WB + 256B DMA + BSCANE2 Debug`）**：
+   - **125 MHz 主频全收敛**（切断 `axi4_l2_wb_cache` `s_axi_wready` 对 `aw_oob` 及 `rv_axi4_xbar` `ar_dec -> arready` 组合依赖、`use_soc_r` 加 `max_fanout=32`、FPU 启用 `schedulerM2sPipe=true`、`Performance_ExplorePostRoutePhysOpt`；`0 Errors / 0 Critical Warnings`，`All user specified timing constraints are met`，`No ASYNC_REG = 0`，单轮完整构建约 `5.5 min`）：
+     - 全局：**`WNS = +0.017 ns`**（`TNS = 0`）、**`WHS = +0.041 ns`**（`THS = 0`）、`WPWS = +2.680 ns`；
+     - `soc_clk_unbuf`（**125.00 MHz**）：**`WNS = +0.017 ns`**、`WHS = +0.041 ns`；
+     - `psram_clk_unbuf`（**131.25 MHz**）：**`WNS = +0.667 ns`**、`WHS = +0.063 ns`；
+     - `jtag_tck`（10 MHz `BSCANE2`）：`WNS = +95.478 ns`、`WHS = +0.121 ns`，与 `soc_clk` 跨时钟域 100% Safe；
+     - 跨时钟：`soc_clk -> psram_clk` `+3.667 ns`，`psram_clk -> soc_clk` `+3.594 ns`，`psram_rx_clk -> psram_clk` `+1.373 ns`。
+   - **Routed 资源占用（125 MHz + DMA + 单精度 FPU 版）**：整片 **`9,821 LUT`**（Logic `9,116` + LUTRAM `702` + SRL `3`，占 35T 约 **47.2%**）/ **`7,556 FF`**（18.2%）/ **`32 RAMB36 + 9 RAMB18`**（等效 36.5 块 BRAM36，占 73%）/ **`7 DSP48`**（7.8%）：
+     - `u_cpu`（`RV32IMAFC` + 16 KB I/D$ + RV Debug）：`4,909 LUT / 3,931 FF / 8 RAMB36 + 7 RAMB18 / 7 DSP`（其中 `FpuPlugin_fpu` 占 `2,069 LUT / 1,810 FF / 3 RAMB18 / 3 DSP`，Debug 占 `296 LUT / 413 FF / 0 BRAM`）；
+     - `u_l2_cache`（64 KB 统一 WB L2）：`392 LUT / 295 FF / 16 RAMB36 + 1 RAMB18`；
+     - `u_psram_dma`（256B 突发 DMA + 2 KB FIFO）：`630 LUT / 361 FF / 1 RAMB18`；
      - `u_psram_arb`（2:1 AXI4 仲裁器）：`14 LUT / 12 FF / 0 BRAM`；
-     - `u_axi4_to_native`：`1,607 LUT / 1,505 FF / 0 BRAM`；
-     - `u_core`：`840 LUT / 317 FF / 0 BRAM`；
+     - `u_axi4_to_native`：`1,602 LUT / 1,505 FF / 0 BRAM`；
+     - `u_core`：`842 LUT / 317 FF / 0 BRAM`；
      - `u_native_cdc`：`627 LUT / 299 FF / 0 BRAM`；
      - `u_phy`：`237 LUT / 164 FF / 0 BRAM`；
-     - `u_mmio`：`349 LUT / 375 FF`；
-     - `u_xbar`：`85 LUT / 41 FF`；
-     - `u_bootrom`（32 KB）：`23 LUT / 26 FF / 8 RAMB36`。
+     - `u_mmio`：`353 LUT / 375 FF`；
+     - `u_xbar`：`106 LUT / 41 FF`；
+     - `u_bootrom`（32 KB）：`11 LUT / 26 FF / 8 RAMB36`。
 4. **实板多阶段优化与 125 MHz 实测对比（`19E80DA` SRAM 烧录 + `COM17` 实测，2026-12-23）**：
 
    | 测试指标（代码+数据全在 PSRAM） | 初始版（100 MHz, 4 KB L1 WT） | L2 优化版（100 MHz, 16K L1 + 64K L2） | **125 MHz 版（16K L1 + 64K L2）** | 累计提升 |
@@ -161,6 +161,18 @@
    | **`DMA READ 4 MiB`**（`READ_SUM`，256B 突发 2-in-flight） | `8,488,703` | `67.91 ms` | **`61.76 MB/s`**（较 CPU `19.45 MB/s` 快 **3.18×**） | **PASS**（XOR 精确一致） |
    | **`DMA COPY 3.5 MiB`**（`0x8004_0000 -> 0x803C_0000` 并发搬运） | `14,772,923` | `118.18 ms` | **`31.05 MB/s` 拷贝**（**`62.10 MB/s`** 总线总吞吐） | **PASS**（目的区复核一致） |
    | **`CPU <-> DMA` 一致性 + `4,100 B` 尾块**（`16×256 + 4 B`） | — | — | 含 `soc_l2_flush` + L1 驱逐及首/中/尾字抽检 | **PASS**（`cpu_errs = 0`） |
+7. **硬件单精度 FPU（`RV32IMAFC` / `ilp32f`）实板加速比实测（`19E80DA` + `COM17` 动态加载，`-O2`，2026-12-23）**：
+
+   | 浮点算法（代码+数据在 PSRAM @ 125 MHz） | 软浮点（`rv32imac/ilp32`） | **硬件 FPU（`rv32imafc/ilp32f`）** | 实测加速比 | 硬浮点等效频率 | 代码体积变化 |
+   | :--- | :--- | :--- | :--- | :--- | :--- |
+   | **`Kalman-2D f32`**（`02_control_suite`） | `34.43 µs` | **`0.96 µs`**（快于 Q16 定点 `4.42 µs` **4.6×**） | **35.86×** | **`1.04 MHz`** | `10,192 B` → `5,952 B` (-41.6%) |
+   | **`6DOF-FK (DH)`**（`03_kinematics_suite`） | `840.84 µs` | **`101.41 µs`** | **8.29×** | **`9.86 kHz`** | `10,920 B` → `5,636 B` (-48.4%) |
+   | **`3DOF-IK (Ana)`**（含硬件 `fsqrt.s`） | `75.10 µs` | **`4.54 µs`** | **16.54×** | **`220.3 kHz`** | 同上 |
+   | **`6DOF-DLS-IK`**（数值雅可比单步） | `5,962.53 µs` | **`715.30 µs`** | **8.34×** | **`1.40 kHz`** | 同上 |
+   | **`Quat-SLERP + RotMat`** | `65.16 µs` | **`6.41 µs`** | **10.17×** | **`156.0 kHz`** | 同上 |
+   | **`S-Curve (7seg)`** | `7.89 µs` | **`0.62 µs`** | **12.73×** | **`1.61 MHz`** | 同上 |
+
+   * 同期复验 `05_dma_bench` 与 BootROM T1–T4 零回归（`DMA FILL 62.45 MB/s`、`DMA READ 61.76 MB/s`、`DMA COPY 31.05 MB/s / bus 62.10 MB/s`、`cpu_errs = 0`）。
 
 ---
 
