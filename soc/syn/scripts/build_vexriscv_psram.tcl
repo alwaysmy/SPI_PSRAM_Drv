@@ -18,12 +18,17 @@ set rtl_srcs [list \
   "$PRJ_DIR/rtl/phy/psram_phy_ddr.v" \
   "$PRJ_DIR/SPI_PSRAM_AXI4/psram_axi4_to_native.v" \
   "$PRJ_DIR/SPI_PSRAM_AXI4/psram_native_cdc.v" \
-  "$PRJ_DIR/soc/rtl/cpu/VexiiRiscvPsramAxi4.v" \
+  "$PRJ_DIR/soc/rtl/cpu/VexiiRiscvLinux32Axi4.v" \
   "$PRJ_DIR/soc/rtl/periph/simple_uart_tx.v" \
   "$PRJ_DIR/soc/rtl/periph/simple_uart_rx.v" \
+  "$PRJ_DIR/soc/rtl/periph/simple_uart_stream.v" \
   "$PRJ_DIR/soc/rtl/periph/axi4_bootrom.v" \
+  "$PRJ_DIR/soc/rtl/periph/axi4_clint.v" \
+  "$PRJ_DIR/soc/rtl/periph/axi4_plic.v" \
+  "$PRJ_DIR/soc/rtl/periph/axi4_uart16550.v" \
   "$PRJ_DIR/soc/rtl/periph/axi4_mmio_regs.v" \
   "$PRJ_DIR/soc/rtl/periph/axi4_psram_dma.v" \
+  "$PRJ_DIR/soc/rtl/bus/axi4_io_demux.v" \
   "$PRJ_DIR/soc/rtl/bus/axi4_l2_wb_cache.v" \
   "$PRJ_DIR/soc/rtl/bus/axi4_psram_arb.v" \
   "$PRJ_DIR/soc/rtl/bus/rv_axi4_xbar.v" \

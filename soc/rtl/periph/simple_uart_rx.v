@@ -65,11 +65,11 @@ module simple_uart_rx #(
     reg                 busy;
     reg                 armed;      // 已被下降沿武装；确认/拒绝/收帧后解除
     reg                 fall_pend;  // 下降沿粘滞锁存：覆盖帧尾采样沿前后 ±2 拍背靠背沿
-    reg [CNT_W-1:0]     cnt;
-    reg [3:0]           bit_cnt;    // 已采样位数：0..DATA_BITS-1 数据，DATA_BITS 校验(若启用)，STOP_BIT_IDX 停止位
-    reg [DATA_BITS-1:0] shft;
-    reg                 parity_smp; // 采样到的校验位（仅 PARITY_EN 使用）
-    reg                 s0, s1;     // 3 点多数表决前两拍采样（仅 USE_MAJ3 使用）
+    reg [CNT_W-1:0]     cnt;        // 免复位：进入 armed/busy 时清零，空闲时门控停计
+    reg [3:0]           bit_cnt;    // 免复位：0..DATA_BITS-1 数据，DATA_BITS 校验(若启用)，STOP_BIT_IDX 停止位
+    reg [DATA_BITS-1:0] shft;       // 免复位数据通路
+    reg                 parity_smp; // 免复位：采样到的校验位（仅 PARITY_EN 使用）
+    reg                 s0, s1;     // 免复位：3 点多数表决前两拍采样（仅 USE_MAJ3 使用）
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) {r2, r1, r0} <= 3'b111;
@@ -98,17 +98,46 @@ module simple_uart_rx #(
         else if (rx_fall)                                                             fall_pend <= 1'b1;
     end
 
+    // 数据通路与计数器（免复位，最小化控制集；空闲停计降功耗）
+    always @(posedge clk) begin
+        if (USE_MAJ3) begin
+            if (armed && !busy) begin
+                if (cnt == (CONFIRM_CNT - 2*MAJ_STEP)) s0 <= r1;
+                if (cnt == (CONFIRM_CNT - MAJ_STEP))   s1 <= r1;
+            end else if (busy) begin
+                if (cnt == (BIT_PERIOD - 1 - 2*MAJ_STEP)) s0 <= r1;
+                if (cnt == (BIT_PERIOD - 1 - MAJ_STEP))   s1 <= r1;
+            end
+        end
+
+        if (anchor_en) begin
+            cnt <= {CNT_W{1'b0}};
+        end else if (confirm_at) begin
+            if (confirm_en) begin
+                cnt     <= {CNT_W{1'b0}};
+                bit_cnt <= 4'd0;
+            end
+        end else if (busy && cnt == BIT_PERIOD - 1) begin
+            cnt <= {CNT_W{1'b0}};
+            if (bit_cnt < DATA_BITS[3:0]) begin
+                shft    <= {maj_bit, shft[DATA_BITS-1:1]}; // LSB first
+                bit_cnt <= bit_cnt + 4'd1;
+            end else if (PARITY_EN && bit_cnt == DATA_BITS[3:0]) begin
+                parity_smp <= maj_bit;
+                bit_cnt    <= bit_cnt + 4'd1;
+            end else begin
+                rx_data <= shft;
+            end
+        end else if (armed || busy) begin
+            cnt <= cnt + 1'b1;
+        end
+    end
+
+    // 控制通路（仅 6 FF 带复位）
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             busy         <= 1'b0;
             armed        <= 1'b0;
-            cnt          <= {CNT_W{1'b0}};
-            bit_cnt      <= 4'd0;
-            shft         <= {DATA_BITS{1'b0}};
-            parity_smp   <= 1'b0;
-            s0           <= 1'b1;
-            s1           <= 1'b1;
-            rx_data      <= {DATA_BITS{1'b0}};
             rx_done      <= 1'b0;
             frame_error  <= 1'b0;
             parity_error <= 1'b0;
@@ -116,47 +145,19 @@ module simple_uart_rx #(
             rx_done      <= 1'b0;
             parity_error <= 1'b0;
 
-            if (USE_MAJ3) begin
-                if (armed && !busy) begin
-                    if (cnt == (CONFIRM_CNT - 2*MAJ_STEP)) s0 <= r1;
-                    if (cnt == (CONFIRM_CNT - MAJ_STEP))   s1 <= r1;
-                end else if (busy) begin
-                    if (cnt == (BIT_PERIOD - 1 - 2*MAJ_STEP)) s0 <= r1;
-                    if (cnt == (BIT_PERIOD - 1 - MAJ_STEP))   s1 <= r1;
-                end
-            end
-
             if (anchor_en) begin
-                cnt     <= {CNT_W{1'b0}};          // 起始沿锚定
-                armed   <= 1'b1;
+                armed <= 1'b1;
             end else if (confirm_at) begin
-                armed   <= 1'b0;
-                if (confirm_en) begin
-                    cnt     <= {CNT_W{1'b0}};      // 起始位中心确认，重锚定
-                    busy    <= 1'b1;
-                    bit_cnt <= 4'd0;
-                end else begin
-                    cnt     <= cnt + 1'b1;         // 毛刺拒绝，解除武装
-                end
-            end else if (busy && cnt == BIT_PERIOD - 1) begin
-                cnt <= {CNT_W{1'b0}};
-                if (bit_cnt < DATA_BITS[3:0]) begin
-                    shft    <= {maj_bit, shft[DATA_BITS-1:1]}; // LSB first
-                    bit_cnt <= bit_cnt + 4'd1;
-                end else if (PARITY_EN && bit_cnt == DATA_BITS[3:0]) begin
-                    parity_smp <= maj_bit;         // 数据后的下一个采样点 = 校验位中心
-                    bit_cnt    <= bit_cnt + 4'd1;
-                end else begin
-                    // 最终采样点 = 停止位中心：无条件收帧
-                    rx_data      <= shft;
-                    rx_done      <= 1'b1;
-                    frame_error  <= ~maj_bit;
-                    parity_error <= PARITY_EN ? (parity_smp != exp_par) : 1'b0;
-                    busy         <= 1'b0;
-                    armed        <= 1'b0;          // 低电平残留（break）不再伪确认
-                end
-            end else begin
-                cnt <= cnt + 1'b1;                 // 空闲时自由计数（自然回绕）
+                armed <= 1'b0;
+                if (confirm_en)
+                    busy <= 1'b1;
+            end else if (busy && cnt == BIT_PERIOD - 1 && bit_cnt == STOP_BIT_IDX[3:0]) begin
+                // 最终采样点 = 停止位中心：无条件收帧
+                rx_done      <= 1'b1;
+                frame_error  <= ~maj_bit;
+                parity_error <= PARITY_EN ? (parity_smp != exp_par) : 1'b0;
+                busy         <= 1'b0;
+                armed        <= 1'b0; // 低电平残留（break）不再伪确认
             end
         end
     end

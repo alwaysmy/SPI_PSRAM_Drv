@@ -9,6 +9,11 @@
 #endif
 #define SYS_CLK_MHZ     (SYS_CLK_HZ / 1000000ULL)
 
+#define UART16550_BASE  0x10000000u
+#define UART16550_RBR   (*(volatile uint8_t  *)(UART16550_BASE + 0x00u))
+#define UART16550_THR   (*(volatile uint8_t  *)(UART16550_BASE + 0x00u))
+#define UART16550_LSR   (*(volatile uint8_t  *)(UART16550_BASE + 0x05u))
+
 #define MMIO_BASE       0xF0000000u
 #define UART_TXDATA     (*(volatile uint32_t *)(MMIO_BASE + 0x00u))
 #define UART_STATUS     (*(volatile uint32_t *)(MMIO_BASE + 0x04u))

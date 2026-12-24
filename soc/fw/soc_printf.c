@@ -2,13 +2,13 @@
 #include <stdarg.h>
 
 void uart_putc(char c) {
-    while (UART_STATUS & 1u) { }
-    UART_TXDATA = (uint32_t)(uint8_t)c;
+    while ((UART16550_LSR & 0x20u) == 0u) { }
+    UART16550_THR = (uint8_t)c;
 }
 
 int uart_getc(void) {
-    while ((UART_STATUS & 2u) == 0u) { }
-    return (int)(UART_RXDATA & 0xFFu);
+    while ((UART16550_LSR & 0x01u) == 0u) { }
+    return (int)UART16550_RBR;
 }
 
 void uart_puts(const char *s) {

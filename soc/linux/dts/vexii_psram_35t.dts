@@ -1,0 +1,74 @@
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	compatible = "vexiiriscv,psram-a7-35t";
+	model = "Artix-7 35T VexiiRiscv-Linux32 + 8MiB ESP-PSRAM64H";
+
+	chosen {
+		bootargs = "earlycon=uart8250,mmio,0x10000000,115200n8 console=ttyS0,115200n8";
+		stdout-path = "/soc/serial@10000000:115200n8";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		timebase-frequency = <1000000>;
+
+		cpu0: cpu@0 {
+			device_type = "cpu";
+			reg = <0>;
+			status = "okay";
+			compatible = "riscv";
+			riscv,isa = "rv32imac";
+			mmu-type = "riscv,none";
+			clock-frequency = <100000000>;
+
+			cpu0_intc: interrupt-controller {
+				#interrupt-cells = <1>;
+				interrupt-controller;
+				compatible = "riscv,cpu-intc";
+			};
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x007E0000>;
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "simple-bus";
+		ranges;
+
+		clint0: clint@11000000 {
+			compatible = "sifive,clint0", "riscv,clint0";
+			reg = <0x11000000 0x00010000>;
+			interrupts-extended = <&cpu0_intc 3 &cpu0_intc 7>;
+		};
+
+		plic0: interrupt-controller@c000000 {
+			#interrupt-cells = <1>;
+			compatible = "sifive,plic-1.0.0", "riscv,plic0";
+			reg = <0x0c000000 0x00400000>;
+			interrupt-controller;
+			riscv,ndev = <4>;
+			interrupts-extended = <&cpu0_intc 11 &cpu0_intc 9>;
+		};
+
+		serial0: serial@10000000 {
+			compatible = "ns16550a";
+			reg = <0x10000000 0x100>;
+			clock-frequency = <100000000>;
+			current-speed = <115200>;
+			reg-io-width = <1>;
+			reg-shift = <0>;
+			interrupt-parent = <&plic0>;
+			interrupts = <1>;
+			status = "okay";
+		};
+	};
+};

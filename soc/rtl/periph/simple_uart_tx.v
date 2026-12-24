@@ -8,14 +8,15 @@
 //   - 移位空载自动填 1，空闲/停止位天然为高
 //
 // 接口契约：
-//   tx_en   : 上升沿触发一帧发送。电平/脉宽均无要求（内部 2FF + 边沿检测），
-//             tx_en 持续拉高只发一帧（v1/v2 的"电平连发"问题已修复）。
-//   tx_data : 在 tx_en 上升沿被锁存，之后可立即改变。
+//   tx_en   : 同域上升沿触发一帧发送（单拍边沿检测，tx_en 持续拉高只发一帧；
+//             跨时钟域调用请由上游先同步或使用 simple_uart_stream）。
+//   tx_data : 在 tx_en 上升沿当拍被锁存，下一拍即可改变。
 //   tx_busy : 帧发送期间为高。busy 期间新的 tx_en 上升沿被忽略（字节丢弃，
 //             无缓冲——这是资源节约型设计的既定取舍，见 DESIGN.md）。
 //   tx_done : 停止位结束时的单周期脉冲。
 //
-// 资源（xc7a35t 实测见 TEST_REPORT.md）：无校验 ~27 FF，带校验 +1 FF（shift 11 位）
+// 资源优化：仅 tx_out / busy / tx_done / tx_en_d（4 FF）带复位，移位链与计数器
+//           全免复位，tx_out 独立 FF 直出（0 组合级、无毛刺）。
 //==============================================================================
 module simple_uart_tx #(
     parameter BAUD_RATE   = 115200,
@@ -58,55 +59,67 @@ module simple_uart_tx #(
         (PARITY_MODE == 3) ? 1'b1         :  // mark
         1'b0;                                 // space
 
-    // tx_en 2FF 同步 + 上升沿检测（同域使用，亦容忍异步 tx_en）
-    reg tx_en_q0, tx_en_q1;
+    // tx_en 同域单拍上升沿检测：在上升沿当拍即锁存 tx_data
+    reg tx_en_d;
     always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) {tx_en_q1, tx_en_q0} <= 2'b00;
-        else        {tx_en_q1, tx_en_q0} <= {tx_en_q0, tx_en};
+        if (!rst_n) tx_en_d <= 1'b0;
+        else        tx_en_d <= tx_en;
     end
-    wire tx_en_rise = tx_en_q0 & ~tx_en_q1;
+    wire tx_en_rise = tx_en & ~tx_en_d;
 
-    reg [FRAME_BITS-1:0] shift;    // {stop..,[parity,]d..d0,start}，右移发送，空载填 1
-    wire bit_end;                   // 当前位 period 结束（1.5 位模式的停止位槽延长）
-    reg [3:0]       bit_cnt;  // 剩余位数，FRAME_BITS..1
-    reg [CNT_W-1:0] clk_cnt;
-    reg             busy;
+    reg                    tx_out;    // 独立 1-bit 输出 FF（复位为 1，0 组合级无毛刺）
+    reg [FRAME_BITS-2:0]   tx_shift;  // 免复位：{stop..,[parity,]d..d0}，右移发送，空载填 1
+    reg [3:0]              bit_cnt;   // 免复位：剩余位数 FRAME_BITS..1
+    reg [CNT_W-1:0]        clk_cnt;   // 免复位：位周期计数器
+    reg                    busy;
 
-    assign tx      = shift[0];      // FF 直出
+    assign tx      = tx_out;
     assign tx_busy = busy;
     // 停止位槽（bit_cnt==1）在 1.5 位模式下延长半位
-    assign bit_end = (STOP_MODE == 1 && bit_cnt == 4'd1)
-                   ? (clk_cnt == BIT_PERIOD + HALF - 1)
-                   : (clk_cnt == BIT_PERIOD - 1);
+    wire bit_end = (STOP_MODE == 1 && bit_cnt == 4'd1)
+                 ? (clk_cnt == BIT_PERIOD + HALF - 1)
+                 : (clk_cnt == BIT_PERIOD - 1);
 
+    // 控制通路 + 物理输出 FF（仅 3 FF 带复位）
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            shift   <= {FRAME_BITS{1'b1}};
-            bit_cnt <= 4'd0;
-            clk_cnt <= {CNT_W{1'b0}};
+            tx_out  <= 1'b1;
             busy    <= 1'b0;
             tx_done <= 1'b0;
         end else begin
             tx_done <= 1'b0;
             if (!busy) begin
-                clk_cnt <= {CNT_W{1'b0}};
                 if (tx_en_rise) begin
-                    shift   <= PARITY_EN ? {{STOP_BITS{1'b1}}, parity_bit, tx_data, 1'b0}
-                                         : {{STOP_BITS{1'b1}},             tx_data, 1'b0};
-                    bit_cnt <= FRAME_BITS[3:0];
-                    busy    <= 1'b1;
+                    tx_out <= 1'b0;           // 起始位直出
+                    busy   <= 1'b1;
                 end
             end else if (bit_end) begin
-                clk_cnt <= {CNT_W{1'b0}};
-                shift   <= {1'b1, shift[FRAME_BITS-1:1]};
-                bit_cnt <= bit_cnt - 4'd1;
-                if (bit_cnt == 4'd1) begin // 停止位最后一个周期（1.5 位模式已延长）
+                if (bit_cnt == 4'd1) begin    // 停止位最后一个周期
+                    tx_out  <= 1'b1;
                     busy    <= 1'b0;
                     tx_done <= 1'b1;
+                end else begin
+                    tx_out  <= tx_shift[0];
                 end
-            end else begin
-                clk_cnt <= clk_cnt + 1'b1;
             end
+        end
+    end
+
+    // 数据移位链与计数器（免复位，最小化控制集）
+    always @(posedge clk) begin
+        if (!busy) begin
+            if (tx_en_rise) begin
+                tx_shift <= PARITY_EN ? {{STOP_BITS{1'b1}}, parity_bit, tx_data}
+                                      : {{STOP_BITS{1'b1}},             tx_data};
+                bit_cnt  <= FRAME_BITS[3:0];
+                clk_cnt  <= {CNT_W{1'b0}};
+            end
+        end else if (bit_end) begin
+            clk_cnt  <= {CNT_W{1'b0}};
+            tx_shift <= {1'b1, tx_shift[FRAME_BITS-2:1]};
+            bit_cnt  <= bit_cnt - 4'd1;
+        end else begin
+            clk_cnt  <= clk_cnt + 1'b1;
         end
     end
 

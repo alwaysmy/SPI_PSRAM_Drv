@@ -226,22 +226,29 @@ module vexriscv_psram_board_top #(
     assign db_awid = 1'b0;
     assign db_arid = 1'b0;
 
-    VexiiRiscvPsramAxi4 u_cpu (
-        .clk                     (soc_clk),
-        .resetn                  (cpu_rst_n),
-        .debugResetn             (soc_rst_n),
-        .jtag_clk                (bscan_tck_bufg),
-        .jtagInstruction_tdi     (bscan_tdi),
-        .jtagInstruction_enable  (bscan_sel),
-        .jtagInstruction_capture (bscan_capture),
-        .jtagInstruction_shift   (bscan_shift),
-        .jtagInstruction_update  (bscan_update),
-        .jtagInstruction_reset   (bscan_reset),
-        .jtagInstruction_tdo     (bscan_tdo),
-        .ndmreset                (cpu_ndmreset),
-        .timerInterrupt          (1'b0),
-        .externalInterrupt       (1'b0),
-        .softwareInterrupt       (1'b0),
+    wire [63:0] clint_rdtime;
+    wire        clint_mtip, clint_msip;
+    wire        plic_meip, plic_seip;
+    wire        uart16550_irq;
+
+    VexiiRiscvLinux32Axi4 u_cpu (
+        .clk                         (soc_clk),
+        .resetn                      (cpu_rst_n),
+        .debugResetn                 (soc_rst_n),
+        .jtag_clk                    (bscan_tck_bufg),
+        .jtagInstruction_tdi         (bscan_tdi),
+        .jtagInstruction_enable      (bscan_sel),
+        .jtagInstruction_capture     (bscan_capture),
+        .jtagInstruction_shift       (bscan_shift),
+        .jtagInstruction_update      (bscan_update),
+        .jtagInstruction_reset       (bscan_reset),
+        .jtagInstruction_tdo         (bscan_tdo),
+        .ndmreset                    (cpu_ndmreset),
+        .rdtime                      (clint_rdtime),
+        .timerInterrupt              (clint_mtip),
+        .softwareInterrupt           (clint_msip),
+        .externalInterrupt           (plic_meip),
+        .supervisorExternalInterrupt (plic_seip),
         .iBusAxi_arvalid   (ib_arvalid), .iBusAxi_arready (ib_arready),
         .iBusAxi_araddr    (ib_araddr),
         .iBusAxi_arregion  (),           .iBusAxi_arlen   (ib_arlen),
@@ -502,11 +509,114 @@ module vexriscv_psram_board_top #(
     wire       cal_pass_w;
     wire [7:0] dbg_info;
 
-    // VexiiRiscv Non-Cacheable IO 直连 u_mmio，Xbar S2 安全空接
+    // VexiiRiscv Non-Cacheable IO 经 axi4_io_demux 分发至 PLIC / UART16550A / CLINT / SoC MMIO
     assign s2_awready = 1'b1; assign s2_wready = 1'b1;
     assign s2_bid = 4'd0; assign s2_bresp = 2'b10; assign s2_bvalid = 1'b0;
     assign s2_arready = 1'b1;
     assign s2_rid = 4'd0; assign s2_rdata = 32'd0; assign s2_rresp = 2'b10; assign s2_rlast = 1'b1; assign s2_rvalid = 1'b0;
+
+    wire [31:0] p0_awaddr, p0_wdata, p0_araddr, p0_rdata;
+    wire [7:0]  p0_awlen, p0_arlen; wire [2:0] p0_awsize, p0_arsize;
+    wire [1:0]  p0_awburst, p0_bresp, p0_arburst, p0_rresp; wire [3:0] p0_wstrb;
+    wire        p0_awvalid, p0_awready, p0_wvalid, p0_wready, p0_wlast, p0_bvalid, p0_bready;
+    wire        p0_arvalid, p0_arready, p0_rvalid, p0_rready, p0_rlast;
+
+    wire [31:0] p1_awaddr, p1_wdata, p1_araddr, p1_rdata;
+    wire [7:0]  p1_awlen, p1_arlen; wire [2:0] p1_awsize, p1_arsize;
+    wire [1:0]  p1_awburst, p1_bresp, p1_arburst, p1_rresp; wire [3:0] p1_wstrb;
+    wire        p1_awvalid, p1_awready, p1_wvalid, p1_wready, p1_wlast, p1_bvalid, p1_bready;
+    wire        p1_arvalid, p1_arready, p1_rvalid, p1_rready, p1_rlast;
+
+    wire [31:0] p2_awaddr, p2_wdata, p2_araddr, p2_rdata;
+    wire [7:0]  p2_awlen, p2_arlen; wire [2:0] p2_awsize, p2_arsize;
+    wire [1:0]  p2_awburst, p2_bresp, p2_arburst, p2_rresp; wire [3:0] p2_wstrb;
+    wire        p2_awvalid, p2_awready, p2_wvalid, p2_wready, p2_wlast, p2_bvalid, p2_bready;
+    wire        p2_arvalid, p2_arready, p2_rvalid, p2_rready, p2_rlast;
+
+    wire [31:0] p3_awaddr, p3_wdata, p3_araddr, p3_rdata;
+    wire [7:0]  p3_awlen, p3_arlen; wire [2:0] p3_awsize, p3_arsize;
+    wire [1:0]  p3_awburst, p3_bresp, p3_arburst, p3_rresp; wire [3:0] p3_wstrb;
+    wire        p3_awvalid, p3_awready, p3_wvalid, p3_wready, p3_wlast, p3_bvalid, p3_bready;
+    wire        p3_arvalid, p3_arready, p3_rvalid, p3_rready, p3_rlast;
+
+    axi4_io_demux u_io_demux (
+        .clk(soc_clk), .rst_n(soc_rst_n),
+        .m_awaddr(io_awaddr), .m_awlen(io_awlen), .m_awsize(io_awsize), .m_awburst(io_awburst), .m_awvalid(io_awvalid), .m_awready(io_awready),
+        .m_wdata(io_wdata), .m_wstrb(io_wstrb), .m_wlast(io_wlast), .m_wvalid(io_wvalid), .m_wready(io_wready),
+        .m_bresp(io_bresp), .m_bvalid(io_bvalid), .m_bready(io_bready),
+        .m_araddr(io_araddr), .m_arlen(io_arlen), .m_arsize(io_arsize), .m_arburst(io_arburst), .m_arvalid(io_arvalid), .m_arready(io_arready),
+        .m_rdata(io_rdata), .m_rresp(io_rresp), .m_rlast(io_rlast), .m_rvalid(io_rvalid), .m_rready(io_rready),
+
+        .s0_awaddr(p0_awaddr), .s0_awlen(p0_awlen), .s0_awsize(p0_awsize), .s0_awburst(p0_awburst), .s0_awvalid(p0_awvalid), .s0_awready(p0_awready),
+        .s0_wdata(p0_wdata), .s0_wstrb(p0_wstrb), .s0_wlast(p0_wlast), .s0_wvalid(p0_wvalid), .s0_wready(p0_wready),
+        .s0_bresp(p0_bresp), .s0_bvalid(p0_bvalid), .s0_bready(p0_bready),
+        .s0_araddr(p0_araddr), .s0_arlen(p0_arlen), .s0_arsize(p0_arsize), .s0_arburst(p0_arburst), .s0_arvalid(p0_arvalid), .s0_arready(p0_arready),
+        .s0_rdata(p0_rdata), .s0_rresp(p0_rresp), .s0_rlast(p0_rlast), .s0_rvalid(p0_rvalid), .s0_rready(p0_rready),
+
+        .s1_awaddr(p1_awaddr), .s1_awlen(p1_awlen), .s1_awsize(p1_awsize), .s1_awburst(p1_awburst), .s1_awvalid(p1_awvalid), .s1_awready(p1_awready),
+        .s1_wdata(p1_wdata), .s1_wstrb(p1_wstrb), .s1_wlast(p1_wlast), .s1_wvalid(p1_wvalid), .s1_wready(p1_wready),
+        .s1_bresp(p1_bresp), .s1_bvalid(p1_bvalid), .s1_bready(p1_bready),
+        .s1_araddr(p1_araddr), .s1_arlen(p1_arlen), .s1_arsize(p1_arsize), .s1_arburst(p1_arburst), .s1_arvalid(p1_arvalid), .s1_arready(p1_arready),
+        .s1_rdata(p1_rdata), .s1_rresp(p1_rresp), .s1_rlast(p1_rlast), .s1_rvalid(p1_rvalid), .s1_rready(p1_rready),
+
+        .s2_awaddr(p2_awaddr), .s2_awlen(p2_awlen), .s2_awsize(p2_awsize), .s2_awburst(p2_awburst), .s2_awvalid(p2_awvalid), .s2_awready(p2_awready),
+        .s2_wdata(p2_wdata), .s2_wstrb(p2_wstrb), .s2_wlast(p2_wlast), .s2_wvalid(p2_wvalid), .s2_wready(p2_wready),
+        .s2_bresp(p2_bresp), .s2_bvalid(p2_bvalid), .s2_bready(p2_bready),
+        .s2_araddr(p2_araddr), .s2_arlen(p2_arlen), .s2_arsize(p2_arsize), .s2_arburst(p2_arburst), .s2_arvalid(p2_arvalid), .s2_arready(p2_arready),
+        .s2_rdata(p2_rdata), .s2_rresp(p2_rresp), .s2_rlast(p2_rlast), .s2_rvalid(p2_rvalid), .s2_rready(p2_rready),
+
+        .s3_awaddr(p3_awaddr), .s3_awlen(p3_awlen), .s3_awsize(p3_awsize), .s3_awburst(p3_awburst), .s3_awvalid(p3_awvalid), .s3_awready(p3_awready),
+        .s3_wdata(p3_wdata), .s3_wstrb(p3_wstrb), .s3_wlast(p3_wlast), .s3_wvalid(p3_wvalid), .s3_wready(p3_wready),
+        .s3_bresp(p3_bresp), .s3_bvalid(p3_bvalid), .s3_bready(p3_bready),
+        .s3_araddr(p3_araddr), .s3_arlen(p3_arlen), .s3_arsize(p3_arsize), .s3_arburst(p3_arburst), .s3_arvalid(p3_arvalid), .s3_arready(p3_arready),
+        .s3_rdata(p3_rdata), .s3_rresp(p3_rresp), .s3_rlast(p3_rlast), .s3_rvalid(p3_rvalid), .s3_rready(p3_rready)
+    );
+
+    axi4_plic #(.ID_WIDTH(4)) u_plic (
+        .clk(soc_clk), .rst_n(soc_rst_n),
+        .s_axi_awid(4'd0), .s_axi_awaddr(p0_awaddr), .s_axi_awlen(p0_awlen), .s_axi_awsize(p0_awsize), .s_axi_awburst(p0_awburst), .s_axi_awvalid(p0_awvalid), .s_axi_awready(p0_awready),
+        .s_axi_wdata(p0_wdata), .s_axi_wstrb(p0_wstrb), .s_axi_wlast(p0_wlast), .s_axi_wvalid(p0_wvalid), .s_axi_wready(p0_wready),
+        .s_axi_bid(), .s_axi_bresp(p0_bresp), .s_axi_bvalid(p0_bvalid), .s_axi_bready(p0_bready),
+        .s_axi_arid(4'd0), .s_axi_araddr(p0_araddr), .s_axi_arlen(p0_arlen), .s_axi_arsize(p0_arsize), .s_axi_arburst(p0_arburst), .s_axi_arvalid(p0_arvalid), .s_axi_arready(p0_arready),
+        .s_axi_rid(), .s_axi_rdata(p0_rdata), .s_axi_rresp(p0_rresp), .s_axi_rlast(p0_rlast), .s_axi_rvalid(p0_rvalid), .s_axi_rready(p0_rready),
+        .irq_src({3'b000, uart16550_irq}),
+        .meip_o(plic_meip),
+        .seip_o(plic_seip)
+    );
+
+    axi4_uart16550 #(
+        .ID_WIDTH      (4),
+        .CLK_FREQ      (SOC_CLK_HZ),
+        .BAUD_RATE     (UART_BAUD),
+        .TX_FIFO_DEPTH (64),
+        .RX_FIFO_DEPTH (64)
+    ) u_uart16550 (
+        .clk(soc_clk), .rst_n(soc_rst_n),
+        .s_axi_awid(4'd0), .s_axi_awaddr(p1_awaddr), .s_axi_awlen(p1_awlen), .s_axi_awsize(p1_awsize), .s_axi_awburst(p1_awburst), .s_axi_awvalid(p1_awvalid), .s_axi_awready(p1_awready),
+        .s_axi_wdata(p1_wdata), .s_axi_wstrb(p1_wstrb), .s_axi_wlast(p1_wlast), .s_axi_wvalid(p1_wvalid), .s_axi_wready(p1_wready),
+        .s_axi_bid(), .s_axi_bresp(p1_bresp), .s_axi_bvalid(p1_bvalid), .s_axi_bready(p1_bready),
+        .s_axi_arid(4'd0), .s_axi_araddr(p1_araddr), .s_axi_arlen(p1_arlen), .s_axi_arsize(p1_arsize), .s_axi_arburst(p1_arburst), .s_axi_arvalid(p1_arvalid), .s_axi_arready(p1_arready),
+        .s_axi_rid(), .s_axi_rdata(p1_rdata), .s_axi_rresp(p1_rresp), .s_axi_rlast(p1_rlast), .s_axi_rvalid(p1_rvalid), .s_axi_rready(p1_rready),
+        .uart_rx(uart_rx),
+        .uart_tx(uart_tx),
+        .irq_o(uart16550_irq)
+    );
+
+    axi4_clint #(
+        .ID_WIDTH    (4),
+        .CLK_FREQ    (SOC_CLK_HZ),
+        .TIMEBASE_HZ (1_000_000)
+    ) u_clint (
+        .clk(soc_clk), .rst_n(soc_rst_n),
+        .s_axi_awid(4'd0), .s_axi_awaddr(p2_awaddr), .s_axi_awlen(p2_awlen), .s_axi_awsize(p2_awsize), .s_axi_awburst(p2_awburst), .s_axi_awvalid(p2_awvalid), .s_axi_awready(p2_awready),
+        .s_axi_wdata(p2_wdata), .s_axi_wstrb(p2_wstrb), .s_axi_wlast(p2_wlast), .s_axi_wvalid(p2_wvalid), .s_axi_wready(p2_wready),
+        .s_axi_bid(), .s_axi_bresp(p2_bresp), .s_axi_bvalid(p2_bvalid), .s_axi_bready(p2_bready),
+        .s_axi_arid(4'd0), .s_axi_araddr(p2_araddr), .s_axi_arlen(p2_arlen), .s_axi_arsize(p2_arsize), .s_axi_arburst(p2_arburst), .s_axi_arvalid(p2_arvalid), .s_axi_arready(p2_arready),
+        .s_axi_rid(), .s_axi_rdata(p2_rdata), .s_axi_rresp(p2_rresp), .s_axi_rlast(p2_rlast), .s_axi_rvalid(p2_rvalid), .s_axi_rready(p2_rready),
+        .rdtime_o(clint_rdtime),
+        .mtip_o(clint_mtip),
+        .msip_o(clint_msip)
+    );
 
     axi4_mmio_regs #(
         .ID_WIDTH  (4),
@@ -515,16 +625,16 @@ module vexriscv_psram_board_top #(
     ) u_mmio (
         .clk               (soc_clk),
         .rst_n             (soc_rst_n),
-        .s_axi_awid        (4'd0), .s_axi_awaddr(io_awaddr), .s_axi_awlen(io_awlen), .s_axi_awsize(io_awsize), .s_axi_awburst(io_awburst), .s_axi_awvalid(io_awvalid), .s_axi_awready(io_awready),
-        .s_axi_wdata       (io_wdata), .s_axi_wstrb(io_wstrb), .s_axi_wlast(io_wlast), .s_axi_wvalid(io_wvalid), .s_axi_wready(io_wready),
-        .s_axi_bid         (), .s_axi_bresp(io_bresp), .s_axi_bvalid(io_bvalid), .s_axi_bready(io_bready),
-        .s_axi_arid        (4'd0), .s_axi_araddr(io_araddr), .s_axi_arlen(io_arlen), .s_axi_arsize(io_arsize), .s_axi_arburst(io_arburst), .s_axi_arvalid(io_arvalid), .s_axi_arready(io_arready),
-        .s_axi_rid         (), .s_axi_rdata(io_rdata), .s_axi_rresp(io_rresp), .s_axi_rlast(io_rlast), .s_axi_rvalid(io_rvalid), .s_axi_rready(io_rready),
+        .s_axi_awid        (4'd0), .s_axi_awaddr(p3_awaddr), .s_axi_awlen(p3_awlen), .s_axi_awsize(p3_awsize), .s_axi_awburst(p3_awburst), .s_axi_awvalid(p3_awvalid), .s_axi_awready(p3_awready),
+        .s_axi_wdata       (p3_wdata), .s_axi_wstrb(p3_wstrb), .s_axi_wlast(p3_wlast), .s_axi_wvalid(p3_wvalid), .s_axi_wready(p3_wready),
+        .s_axi_bid         (), .s_axi_bresp(p3_bresp), .s_axi_bvalid(p3_bvalid), .s_axi_bready(p3_bready),
+        .s_axi_arid        (4'd0), .s_axi_araddr(p3_araddr), .s_axi_arlen(p3_arlen), .s_axi_arsize(p3_arsize), .s_axi_arburst(p3_arburst), .s_axi_arvalid(p3_arvalid), .s_axi_arready(p3_arready),
+        .s_axi_rid         (), .s_axi_rdata(p3_rdata), .s_axi_rresp(p3_rresp), .s_axi_rlast(p3_rlast), .s_axi_rvalid(p3_rvalid), .s_axi_rready(p3_rready),
         .psram_init_done   (axi_init_done),
         .psram_cal_pass_raw(cal_pass_w),
         .psram_dbg_info_raw(dbg_info),
-        .uart_rx           (uart_rx),
-        .uart_tx           (uart_tx),
+        .uart_rx           (1'b1),
+        .uart_tx           (),
         .led               (soc_led),
         .l2_flush_req      (l2_flush_req),
         .l2_flush_inv      (l2_flush_inv),
