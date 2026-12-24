@@ -17,12 +17,13 @@
 #define DMA_TAIL_B   0x80760000u
 #define DMA_TAIL_LEN 4100u            /* 16 × 256 B + 4 B */
 
-/* 驱逐 16 KB 1-way L1 D-Cache（读 16 KB 安全区），配合 soc_l2_flush(1) 保证 CPU 绕过全部片上缓存读物理 PSRAM */
+/* 驱逐 16 KB (1-way 或 2-way) L1 D-Cache（顺序读 32 KB 安全区），配合 soc_l2_flush(1) 保证 CPU 绕过全部片上缓存读物理 PSRAM */
 static void flush_all_caches(void) {
+    __asm__ volatile ("fence.i" ::: "memory");
     soc_l2_flush(1);
     volatile uint32_t *ev = (volatile uint32_t *)0x80780000u;
     uint32_t sink = 0u;
-    for (uint32_t i = 0; i < 256u; i++) sink ^= ev[i * 16u];
+    for (uint32_t i = 0; i < 512u; i++) sink ^= ev[i * 16u];
     (void)sink;
 }
 
@@ -110,7 +111,8 @@ int app_main(void) {
         cpu_src[i] = v;
         tail_exp ^= v;
     }
-    /* CPU 写完后必须 Clean L2，让脏行落盘到物理 PSRAM，再由 DMA 搬运 */
+    /* CPU 写完后必须先 fence.i 刷出 L1 WB 脏行至 L2，再 Clean L2 落盘到物理 PSRAM，然后由 DMA 搬运 */
+    __asm__ volatile ("fence.i" ::: "memory");
     soc_l2_flush(0);
     uint32_t tail_xor = 0u;
     rc = soc_dma_copy(DMA_TAIL_A, DMA_TAIL_B, DMA_TAIL_LEN, &tail_xor);

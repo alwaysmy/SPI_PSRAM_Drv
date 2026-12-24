@@ -12,7 +12,7 @@ SECTIONS
     .text : {
         KEEP(*(.text.init))
         *(EXCLUDE_FILE(*core_list_join.o *core_main.o *core_matrix.o *core_state.o *core_util.o *core_portme.o *dhrystone.o *dhrystone_main.o) .text .text.*)
-        *(EXCLUDE_FILE(*core_list_join.o *core_main.o *core_matrix.o *core_state.o *core_util.o *core_portme.o *dhrystone.o *dhrystone_main.o) .rodata .rodata.*)
+        *(EXCLUDE_FILE(*core_list_join.o *core_main.o *core_matrix.o *core_state.o *core_util.o *core_portme.o *dhrystone.o *dhrystone_main.o) .rodata .rodata.* .srodata .srodata.*)
         . = ALIGN(4);
     } > ROM
 
@@ -30,14 +30,14 @@ SECTIONS
     .bench_code 0x80010000 : {
         . = ALIGN(4);
         _sbench_code = .;
-        *core_list_join.o(.text .text.* .rodata .rodata.*)
-        *core_main.o(.text .text.* .rodata .rodata.*)
-        *core_matrix.o(.text .text.* .rodata .rodata.*)
-        *core_state.o(.text .text.* .rodata .rodata.*)
-        *core_util.o(.text .text.* .rodata .rodata.*)
-        *core_portme.o(.text .text.* .rodata .rodata.*)
-        *dhrystone.o(.text .text.* .rodata .rodata.*)
-        *dhrystone_main.o(.text .text.* .rodata .rodata.*)
+        *core_list_join.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
+        *core_main.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
+        *core_matrix.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
+        *core_state.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
+        *core_util.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
+        *core_portme.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
+        *dhrystone.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
+        *dhrystone_main.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
         . = ALIGN(4);
         _ebench_code = .;
     } > PSRAM AT > ROM

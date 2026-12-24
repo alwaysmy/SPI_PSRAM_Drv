@@ -1,7 +1,7 @@
 param(
     [string]$Port = "COM17",
     [string]$Opt = "-O2",
-    [string]$Arch = "rv32imafc",
+    [string]$Arch = "rv32imafc_zba_zbb_zbc_zbs",
     [string]$Abi = "ilp32f",
     [switch]$BuildOnly
 )
@@ -16,7 +16,7 @@ $Loader  = Join-Path $SocDir "tools\uart_load.py"
 . (Join-Path $SdkDir "toolchain\toolchain.ps1")
 $tc = Get-VexToolchain
 
-$suites = @("01_dsp_suite", "02_control_suite", "03_kinematics_suite", "04_big_ram_suite", "05_dma_bench")
+$suites = @("01_dsp_suite", "02_control_suite", "03_kinematics_suite", "04_big_ram_suite", "05_dma_bench", "06_fma_bench")
 foreach ($s in $suites) {
     $dir = Join-Path $ExRoot $s
     $out = Join-Path $dir "build"

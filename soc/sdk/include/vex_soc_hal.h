@@ -6,7 +6,7 @@
 
 /* 默认系统主频（编译时可通过 -DSOC_CLK_HZ=... 覆盖） */
 #ifndef SOC_CLK_HZ
-#define SOC_CLK_HZ      125000000ULL
+#define SOC_CLK_HZ      100000000ULL
 #endif
 
 /* ---- 片上 MMIO 寄存器映射（基址 0xF000_0000，绕过 D-Cache）---- */

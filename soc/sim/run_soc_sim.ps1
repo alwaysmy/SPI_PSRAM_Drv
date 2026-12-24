@@ -21,7 +21,7 @@ $Files = @(
     "rtl/phy/qspi_io_ddr.v",
     "rtl/phy/psram_phy_ddr.v",
     "sim/model/psram_qspi_model.v",
-    "soc/rtl/cpu/VexRiscvPsramAxi4.v",
+    "soc/rtl/cpu/VexiiRiscvPsramAxi4.v",
     "soc/rtl/periph/simple_uart_tx.v",
     "soc/rtl/periph/simple_uart_rx.v",
     "soc/rtl/periph/axi4_bootrom.v",

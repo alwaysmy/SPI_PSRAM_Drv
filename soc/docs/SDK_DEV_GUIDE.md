@@ -9,7 +9,8 @@
 ```text
 soc/
 ├── docs/
-│   ├── DESIGN_VEXRISCV_PSRAM_SOC.md   # 硬件架构、时序/资源与实板跑分报告
+│   ├── DESIGN_VEXIIRISCV_PSRAM_SOC.md # 双发射 VexiiRiscv 架构、资源与 VexRiscv 同板对比报告
+│   ├── DESIGN_VEXRISCV_PSRAM_SOC.md   # VexRiscv 基线架构、时序/资源与实板跑分报告
 │   ├── SDK_DEV_GUIDE.md               # 本文档：SDK、工具链、模板与调试说明
 │   └── QUICKREF_CHEATSHEET.md         # 一页纸开发、烧录、回归与调试速查卡
 ├── sdk/
@@ -20,13 +21,14 @@ soc/
 │   ├── include/
 │   │   ├── vex_soc_hal.h              # 片上 MMIO / UART / 64-bit CSR / L2 Cache / 256B DMA HAL
 │   │   └── vex_soc_fmt.h              # 轻量定点格式化与算法耗时统计打印辅助
-│   ├── examples/                      # 软核算法与 DMA 基准例程（一键编译并通过串口实板跑分）
-│   │   ├── run_all_examples.ps1       # 一键编译并下载运行全部 5 套 23 项例程
+│   ├── examples/                      # 软核算法与 DMA/FMA 基准例程（一键编译并通过串口实板跑分）
+│   │   ├── run_all_examples.ps1       # 一键编译并下载运行全部 6 套 27 项例程
 │   │   ├── 01_dsp_suite/              # FFT-256 / FIR-64 / IIR-4xBQ / DLIA / CORDIC
 │   │   ├── 02_control_suite/          # PID / FOC+SVPWM / Kalman-2D(Q16 vs f32) / LQR
 │   │   ├── 03_kinematics_suite/       # 6DOF-FK / 3DOF-IK / DLS-IK / SLERP / S-Curve
 │   │   ├── 04_big_ram_suite/          # FFT-64K(384KB) / Sobel-1MP(2M) / A*512(3.3M) / Radix768K(6M)
-│   │   └── 05_dma_bench/              # 4MiB FILL / 4MiB READ / 3.5MiB COPY / CPU<->DMA 缓存一致性
+│   │   ├── 05_dma_bench/              # 4MiB FILL / 4MiB READ / 3.5MiB COPY / CPU<->DMA 缓存一致性
+│   │   └── 06_fma_bench/              # 单精度真 IEEE-754 FMA 精度校验 / MatMul4x4 / Dot256 / FIR32-f32
 │   └── template/                      # 可直接复制新建工程的裸机编程模板
 │       ├── app_psram.ld               # 链接至 PSRAM 0x8002_0000（8,060 KiB 可用）
 │       ├── start.S                    # 清零 .bss -> app_main() -> 返回 BootROM
@@ -51,7 +53,7 @@ soc/
 2. 环境变量 `$env:VEX_RISCV_GCC_BIN`、`$env:VEX_OPENOCD_EXE`
 3. 本机默认安装路径（MounRiver WCH `RISC-V Embedded GCC12`、OpenOCD `0.12.0+`）与系统 `PATH`
 
-* **目标架构参数**：默认 `-march=rv32imafc -mabi=ilp32f -ffreestanding -nostdlib -nostartfiles`（硬件单精度 FPU，`start.S` 启动时自动置位 `mstatus.FS`；可通过 `-Arch rv32imac -Abi ilp32` 切回软浮点对比）
+* **目标架构参数**：默认 `-march=rv32imafc_zba_zbb_zbc_zbs -mabi=ilp32f -ffreestanding -nostdlib -nostartfiles`（硬件单精度真 IEEE-754 FMA + Bitmanip，`start.S` 启动时自动置位 `mstatus.FS`；可通过 `-Arch rv32imafc -Abi ilp32f` 或 `-Arch rv32imac -Abi ilp32` 切换对比）
 * **串口脚本依赖**：`pip install pyserial`
 * **JTAG 驱动**：复用 Windows 原生 `ftd2xx.dll`（与 Vivado `hw_server` 共存，**不要**用 Zadig 替换为 WinUSB/libusbK）
 

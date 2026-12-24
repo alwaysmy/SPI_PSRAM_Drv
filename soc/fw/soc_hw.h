@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 #ifndef SYS_CLK_HZ
-#define SYS_CLK_HZ      125000000ULL
+#define SYS_CLK_HZ      100000000ULL
 #endif
 #define SYS_CLK_MHZ     (SYS_CLK_HZ / 1000000ULL)
 

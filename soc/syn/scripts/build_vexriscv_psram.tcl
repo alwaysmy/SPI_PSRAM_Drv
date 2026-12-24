@@ -18,7 +18,7 @@ set rtl_srcs [list \
   "$PRJ_DIR/rtl/phy/psram_phy_ddr.v" \
   "$PRJ_DIR/SPI_PSRAM_AXI4/psram_axi4_to_native.v" \
   "$PRJ_DIR/SPI_PSRAM_AXI4/psram_native_cdc.v" \
-  "$PRJ_DIR/soc/rtl/cpu/VexRiscvPsramAxi4.v" \
+  "$PRJ_DIR/soc/rtl/cpu/VexiiRiscvPsramAxi4.v" \
   "$PRJ_DIR/soc/rtl/periph/simple_uart_tx.v" \
   "$PRJ_DIR/soc/rtl/periph/simple_uart_rx.v" \
   "$PRJ_DIR/soc/rtl/periph/axi4_bootrom.v" \
@@ -32,10 +32,9 @@ set rtl_srcs [list \
 
 add_files -norecurse -fileset [get_filesets sources_1] $rtl_srcs
 
-# 添加 ROM hex 与 VexRiscv RegFile 初始化数据文件，保证 $readmemh / $readmemb 在综合阶段自动命中
+# 添加 ROM hex 初始化数据文件，保证 $readmemh 在综合阶段自动命中
 set mem_files [list \
   "$PRJ_DIR/soc/fw/build/bootrom.hex" \
-  "$PRJ_DIR/soc/rtl/cpu/VexRiscvPsramAxi4.v_toplevel_RegFilePlugin_regFile.bin" \
 ]
 add_files -norecurse -fileset [get_filesets sources_1] $mem_files
 foreach mf $mem_files {

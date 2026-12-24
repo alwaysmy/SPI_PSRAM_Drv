@@ -53,7 +53,7 @@ typedef ee_u64              CORE_TICKS;
 typedef ee_u32              core_portable;
 
 #ifndef ITERATIONS
-#define ITERATIONS          4000
+#define ITERATIONS          6000
 #endif
 
 extern ee_u32 default_num_contexts;

@@ -80,7 +80,24 @@ module vexriscv_psram_soc #(
     wire [2:0]  db_arsize;
     wire [1:0]  db_arburst, db_rresp;
 
-    VexRiscvPsramAxi4 u_cpu (
+    wire        io_awvalid, io_awready, io_wvalid, io_wready, io_wlast, io_bvalid, io_bready;
+    wire [31:0] io_awaddr, io_wdata;
+    wire [7:0]  io_awlen;
+    wire [2:0]  io_awsize;
+    wire [1:0]  io_awburst, io_bresp;
+    wire [3:0]  io_wstrb;
+
+    wire        io_arvalid, io_arready, io_rvalid, io_rready, io_rlast;
+    wire [31:0] io_araddr, io_rdata;
+    wire [7:0]  io_arlen;
+    wire [2:0]  io_arsize;
+    wire [1:0]  io_arburst, io_rresp;
+
+    assign ib_arid = 1'b0;
+    assign db_awid = 1'b0;
+    assign db_arid = 1'b0;
+
+    VexiiRiscvPsramAxi4 u_cpu (
         .clk                     (sys_clk),
         .resetn                  (sys_rst_n),
         .debugResetn             (sys_rst_n),
@@ -93,14 +110,12 @@ module vexriscv_psram_soc #(
         .jtagInstruction_reset   (1'b1),
         .jtagInstruction_tdo     (),
         .ndmreset                (),
-        .stoptime                (),
         .timerInterrupt          (1'b0),
         .externalInterrupt       (1'b0),
         .softwareInterrupt       (1'b0),
         .iBusAxi_arvalid   (ib_arvalid),
         .iBusAxi_arready   (ib_arready),
         .iBusAxi_araddr    (ib_araddr),
-        .iBusAxi_arid      (ib_arid),
         .iBusAxi_arregion  (),
         .iBusAxi_arlen     (ib_arlen),
         .iBusAxi_arsize    (ib_arsize),
@@ -112,13 +127,11 @@ module vexriscv_psram_soc #(
         .iBusAxi_rvalid    (ib_rvalid),
         .iBusAxi_rready    (ib_rready),
         .iBusAxi_rdata     (ib_rdata),
-        .iBusAxi_rid       (ib_rid),
         .iBusAxi_rresp     (ib_rresp),
         .iBusAxi_rlast     (ib_rlast),
         .dBusAxi_awvalid   (db_awvalid),
         .dBusAxi_awready   (db_awready),
         .dBusAxi_awaddr    (db_awaddr),
-        .dBusAxi_awid      (db_awid),
         .dBusAxi_awregion  (),
         .dBusAxi_awlen     (db_awlen),
         .dBusAxi_awsize    (db_awsize),
@@ -134,12 +147,10 @@ module vexriscv_psram_soc #(
         .dBusAxi_wlast     (db_wlast),
         .dBusAxi_bvalid    (db_bvalid),
         .dBusAxi_bready    (db_bready),
-        .dBusAxi_bid       (db_bid),
         .dBusAxi_bresp     (db_bresp),
         .dBusAxi_arvalid   (db_arvalid),
         .dBusAxi_arready   (db_arready),
         .dBusAxi_araddr    (db_araddr),
-        .dBusAxi_arid      (db_arid),
         .dBusAxi_arregion  (),
         .dBusAxi_arlen     (db_arlen),
         .dBusAxi_arsize    (db_arsize),
@@ -151,9 +162,43 @@ module vexriscv_psram_soc #(
         .dBusAxi_rvalid    (db_rvalid),
         .dBusAxi_rready    (db_rready),
         .dBusAxi_rdata     (db_rdata),
-        .dBusAxi_rid       (db_rid),
         .dBusAxi_rresp     (db_rresp),
-        .dBusAxi_rlast     (db_rlast)
+        .dBusAxi_rlast     (db_rlast),
+        .ioBusAxi_awvalid  (io_awvalid),
+        .ioBusAxi_awready  (io_awready),
+        .ioBusAxi_awaddr   (io_awaddr),
+        .ioBusAxi_awregion (),
+        .ioBusAxi_awlen    (io_awlen),
+        .ioBusAxi_awsize   (io_awsize),
+        .ioBusAxi_awburst  (io_awburst),
+        .ioBusAxi_awlock   (),
+        .ioBusAxi_awcache  (),
+        .ioBusAxi_awqos    (),
+        .ioBusAxi_awprot   (),
+        .ioBusAxi_wvalid   (io_wvalid),
+        .ioBusAxi_wready   (io_wready),
+        .ioBusAxi_wdata    (io_wdata),
+        .ioBusAxi_wstrb    (io_wstrb),
+        .ioBusAxi_wlast    (io_wlast),
+        .ioBusAxi_bvalid   (io_bvalid),
+        .ioBusAxi_bready   (io_bready),
+        .ioBusAxi_bresp    (io_bresp),
+        .ioBusAxi_arvalid  (io_arvalid),
+        .ioBusAxi_arready  (io_arready),
+        .ioBusAxi_araddr   (io_araddr),
+        .ioBusAxi_arregion (),
+        .ioBusAxi_arlen    (io_arlen),
+        .ioBusAxi_arsize   (io_arsize),
+        .ioBusAxi_arburst  (io_arburst),
+        .ioBusAxi_arlock   (),
+        .ioBusAxi_arcache  (),
+        .ioBusAxi_arqos    (),
+        .ioBusAxi_arprot   (),
+        .ioBusAxi_rvalid   (io_rvalid),
+        .ioBusAxi_rready   (io_rready),
+        .ioBusAxi_rdata    (io_rdata),
+        .ioBusAxi_rresp    (io_rresp),
+        .ioBusAxi_rlast    (io_rlast)
     );
 
     // ---- 3 路从机 AXI4 互连线 ----
@@ -404,6 +449,12 @@ module vexriscv_psram_soc #(
         .qpi_mode      (qpi_mode)
     );
 
+    // VexiiRiscv Non-Cacheable IO 直连 u_mmio，Xbar S2 安全空接
+    assign s2_awready = 1'b1; assign s2_wready = 1'b1;
+    assign s2_bid = 4'd0; assign s2_bresp = 2'b10; assign s2_bvalid = 1'b0;
+    assign s2_arready = 1'b1;
+    assign s2_rid = 4'd0; assign s2_rdata = 32'd0; assign s2_rresp = 2'b10; assign s2_rlast = 1'b1; assign s2_rvalid = 1'b0;
+
     axi4_mmio_regs #(
         .ID_WIDTH  (4),
         .CLK_FREQ  (SYS_CLK_HZ),
@@ -411,11 +462,11 @@ module vexriscv_psram_soc #(
     ) u_mmio (
         .clk               (sys_clk),
         .rst_n             (sys_rst_n),
-        .s_axi_awid        (s2_awid), .s_axi_awaddr(s2_awaddr), .s_axi_awlen(s2_awlen), .s_axi_awsize(s2_awsize), .s_axi_awburst(s2_awburst), .s_axi_awvalid(s2_awvalid), .s_axi_awready(s2_awready),
-        .s_axi_wdata       (s2_wdata), .s_axi_wstrb(s2_wstrb), .s_axi_wlast(s2_wlast), .s_axi_wvalid(s2_wvalid), .s_axi_wready(s2_wready),
-        .s_axi_bid         (s2_bid), .s_axi_bresp(s2_bresp), .s_axi_bvalid(s2_bvalid), .s_axi_bready(s2_bready),
-        .s_axi_arid        (s2_arid), .s_axi_araddr(s2_araddr), .s_axi_arlen(s2_arlen), .s_axi_arsize(s2_arsize), .s_axi_arburst(s2_arburst), .s_axi_arvalid(s2_arvalid), .s_axi_arready(s2_arready),
-        .s_axi_rid         (s2_rid), .s_axi_rdata(s2_rdata), .s_axi_rresp(s2_rresp), .s_axi_rlast(s2_rlast), .s_axi_rvalid(s2_rvalid), .s_axi_rready(s2_rready),
+        .s_axi_awid        (4'd0), .s_axi_awaddr(io_awaddr), .s_axi_awlen(io_awlen), .s_axi_awsize(io_awsize), .s_axi_awburst(io_awburst), .s_axi_awvalid(io_awvalid), .s_axi_awready(io_awready),
+        .s_axi_wdata       (io_wdata), .s_axi_wstrb(io_wstrb), .s_axi_wlast(io_wlast), .s_axi_wvalid(io_wvalid), .s_axi_wready(io_wready),
+        .s_axi_bid         (), .s_axi_bresp(io_bresp), .s_axi_bvalid(io_bvalid), .s_axi_bready(io_bready),
+        .s_axi_arid        (4'd0), .s_axi_araddr(io_araddr), .s_axi_arlen(io_arlen), .s_axi_arsize(io_arsize), .s_axi_arburst(io_arburst), .s_axi_arvalid(io_arvalid), .s_axi_arready(io_arready),
+        .s_axi_rid         (), .s_axi_rdata(io_rdata), .s_axi_rresp(io_rresp), .s_axi_rlast(io_rlast), .s_axi_rvalid(io_rvalid), .s_axi_rready(io_rready),
         .psram_init_done   (init_done_sys),
         .psram_cal_pass_raw(cal_pass),
         .psram_dbg_info_raw(dbg_info),

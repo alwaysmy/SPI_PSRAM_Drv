@@ -1,7 +1,7 @@
 param(
     [string]$Opt = "-O2",
     [string]$OutName = "app",
-    [string]$Arch = "rv32imafc",
+    [string]$Arch = "rv32imafc_zba_zbb_zbc_zbs",
     [string]$Abi = "ilp32f"
 )
 $ErrorActionPreference = "Stop"
