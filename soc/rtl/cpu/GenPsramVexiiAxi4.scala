@@ -14,10 +14,11 @@ import vexiiriscv.misc.{EmbeddedRiscvJtag, PrivilegedPlugin}
  * GenPsramVexiiAxi4 : 为 Artix-7 35T + 131.25 MHz PSRAM SoC 生成双发射 VexiiRiscv 核
  *
  * 核心配置：
- *   · 2-lane 双发射 + Late-ALU + BTB(512) + GShare(4KB) + RAS(4) + 全旁路 (allowBypassFrom=0)
+ *   · 2-lane 双发射（关 Late-ALU 压 35T 面积）+ BTB(256) + GShare(2KB) + RAS(4) + 全旁路 (allowBypassFrom=0)
+ *   · 同步寄存器堆（regFileSync=true, regFileDualPortRam=true）：拆拍切断 Dispatch->RF->Bypass 关键路径以收敛 100 MHz
  *   · RV32IMAFC_Zba_Zbb_Zbc_Zbs（单精度全精度真 IEEE-754 FMA，复用整数乘法器 DSP48）
- *   · 16 KB 2-way L1 I-Cache（64-bit 内部取指 -> Axi4ReadOnlyDownsizer 转 32-bit iBusAxi）
- *   · 16 KB 2-way Write-Back L1 D-Cache + Next-Line 硬件预取（32-bit dBusAxi）
+ *   · 8 KB 2-way L1 I-Cache（64-bit 内部取指 -> 32-bit iBusAxi）
+ *   · 8 KB 2-way Write-Back L1 D-Cache + Next-Line 硬件预取（32-bit dBusAxi）
  *   · 独立 32-bit Non-Cacheable IO 总线（ioBusAxi，直连片上 MMIO）
  *   · 官方 RISC-V Debug（EmbeddedRiscvJtag withTap=false，直连 Xilinx BSCANE2 USER4）
  */
@@ -30,10 +31,10 @@ object GenPsramVexiiAxi4 {
     param.physicalWidth = 32
     param.resetVector = 0x00000000L
 
-    // 双发射 2-lane + 全旁路 + 分支预测（分布式 LUTRAM 寄存器堆 + 去除 late0/late1 冗余管线，压 35T LUT 至 ~65% 并保 100MHz 收敛）
+    // 双发射 2-lane + 全旁路 + 分支预测（regFileSync=true 拆拍收敛 100MHz + 关 Late-ALU 控 35T 面积）
     param.decoders = 2
     param.lanes = 2
-    param.regFileSync = false
+    param.regFileSync = true
     param.regFileDualPortRam = true
     param.regFileRegBasedRam = false
     param.withLateAlu = false
