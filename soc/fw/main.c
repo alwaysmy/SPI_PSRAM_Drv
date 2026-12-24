@@ -117,18 +117,20 @@ static void run_quick_suite(void) {
     }
     soc_printf("[T2] Byte/Halfword Narrow PASS\n");
 
-    /* T3: A 扩展 (LR.W / SC.W + AMOADD.W) */
+    /* T3: A 扩展 (LR.W / SC.W + AMOADD.W) — 按 RISC-V 规范带有限重试，规避 VexiiRiscv lrsc_age 冷却窗口 */
     volatile uint32_t *amo_ptr = (volatile uint32_t *)PSRAM_TEST_AMO;
     *amo_ptr = 0x1000u;
     uint32_t old_val = 0, sc_res = 1;
-    __asm__ volatile (
-        "lr.w %0, (%2)\n"
-        "addi %0, %0, 0x23\n"
-        "sc.w %1, %0, (%2)\n"
-        : "=&r"(old_val), "=&r"(sc_res)
-        : "r"(amo_ptr)
-        : "memory"
-    );
+    for (uint32_t tries = 0; tries < 8u && sc_res != 0u; tries++) {
+        __asm__ volatile (
+            "lr.w %0, (%2)\n"
+            "addi %0, %0, 0x23\n"
+            "sc.w %1, %0, (%2)\n"
+            : "=&r"(old_val), "=&r"(sc_res)
+            : "r"(amo_ptr)
+            : "memory"
+        );
+    }
     if (sc_res != 0u) fail(0x0004u, sc_res, 0u);
 
     uint32_t add_old = 0, add_inc = 0x100u;
