@@ -95,6 +95,13 @@ etc      lib32    mnt      root     sys      var
    .\soc\linux\scripts\boot_linux_jtag.ps1
    ```
 
-3. **后续扩展至 S-mode Sv32 MMU Linux**：
-   - 硬件位流已完整包含 **Sv32 MMU + M/S/U 特权级 + PLIC S-mode Context 1 + CLINT + 16550A**，无需重编 FPGA 位流；
-   - 只需准备 OpenSBI (`fw_jump.bin`) + 裁剪后的 `CONFIG_MMU=y` RV32IMAC 内核与极简 initramfs（控制在 8 MiB 内），通过 JTAG 加载到 `0x8000_0000` 即可直接验证。
+3. **OpenSBI v1.5.1 + S-mode Sv32 MMU 实板硬件验证（已完成 PASS）**：
+   - 使用 `soc/linux/sv32_test/build_and_test_sv32.py --board`，在不重编 FPGA 位流的情况下，直接加载标准 `opensbi-riscv32-generic-fw_dynamic.bin`（OpenSBI v1.5.1，`0x8000_0000`）+ S-mode 验证内核（`0x8008_0000`）+ Sv32 DTB（`mmu-type = "riscv,sv32"`），在 `19E80DA` 实板一次性通过全部 5 项硬件验证：
+     - `T0`：OpenSBI v1.5.1 解析 FDT（`uart8250` + `clint` + `plic`）、配置 PMP 并干净降权至 S-mode，开启 `satp = 0x80080082`（Sv32 模式）；
+     - `T1`：Sv32 两级 4 KiB 页表翻译与双虚拟别名（`0xC0001000` / `0xC0002000` → `0x80200000`）读写一致；
+     - `T2`：改写叶页表并执行 `sfence.vma`，TLB 刷新命中新物理页；
+     - `T3`：写只读页 `0xC0003000` 触发硬件 Store Page Fault（`scause = 15`，`stval = 0xC0003000`），经 `medeleg` 委托至 S-mode `stvec` 并 `sret` 恢复；
+     - `T4`：通过 OpenSBI `sbi_set_timer()` 触发硬件 CLINT → S-mode 定时器中断 `STIP`（`scause = 0x80000005`）。
+   - **JTAG 调试要点**：OpenSBI v1.5+ 启动时会执行 `ebreak` 探测 RISC-V Semihosting，用 OpenOCD 启动时需加上 `riscv set_ebreakm off`（已内置于 `build_and_test_sv32.py`）。
+   - **用户态交叉编译模板**：见 `soc/linux/app_template/`（复用本机 `riscv-wch-elf-gcc` + `elf2flt.py`，已实板编译并运行 `/tmp/hello`，16384 素数筛 `1900/1900` `7,547 us` PASS）。
+   - **后续迁往大资源 FPGA / DDR 跑完整 MMU Linux**：本里程碑已打检查点 Tag `v0.1-linux32-35t-bringup`；在更大容量内存（≥ 16–32 MiB DDR）平台上直接配 OpenSBI + `CONFIG_MMU=y` RV32 内核即可无缝启动。

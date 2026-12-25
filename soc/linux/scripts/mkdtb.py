@@ -83,6 +83,7 @@ def build_dtb(
     uart_irq: int = 1,
     plic_ndev: int = 4,
     timebase_hz: int = 1_000_000,
+    mmu_type: str = "none",
     rsv_entries=None,
 ) -> bytes:
     f = FdtBuilder()
@@ -108,7 +109,7 @@ def build_dtb(
     f.prop_str("status", "okay")
     f.prop_str("compatible", "riscv")
     f.prop_str("riscv,isa", "rv32imac")
-    f.prop_str("mmu-type", "riscv,none")
+    f.prop_str("mmu-type", f"riscv,{mmu_type}")
     f.prop_u32("clock-frequency", 100_000_000)
 
     f.begin_node("interrupt-controller")
@@ -173,6 +174,7 @@ def main():
     ap.add_argument("--plic-ndev", type=int, default=4)
     ap.add_argument("--mem-size", type=lambda x: int(x, 0), default=0x00800000)
     ap.add_argument("--timebase", type=int, default=1_000_000)
+    ap.add_argument("--mmu", choices=["none", "sv32"], default="none")
     ap.add_argument(
         "--bootargs",
         default="earlycon=uart8250,mmio,0x10000000,115200n8 console=ttyS0,115200n8 rdinit=/bin/sh",
@@ -190,6 +192,7 @@ def main():
         uart_irq=args.uart_irq,
         plic_ndev=args.plic_ndev,
         timebase_hz=args.timebase,
+        mmu_type=args.mmu,
         rsv_entries=rsv,
     )
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)

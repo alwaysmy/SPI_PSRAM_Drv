@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `feat/vexriscv-soc` | `.worktree/vexriscv-soc` | 经典单发射 VexRiscv RV32IMAFC 裸机 SoC | 125 MHz / 131.25 MHz | ~10.2k LUT | [DESIGN_VEXRISCV_PSRAM_SOC.md](DESIGN_VEXRISCV_PSRAM_SOC.md) |
 | `feat/vexiiriscv-soc` | `.worktree/vexiiriscv-soc` | 高性能双发射 VexiiRiscv RV32IMAFC_B + 真 FMA + 2-way 256B L2 | 100 MHz / 131.25 MHz | 16.9k LUT / 41 BRAM | [DESIGN_VEXIIRISCV_PSRAM_SOC.md](DESIGN_VEXIIRISCV_PSRAM_SOC.md) |
-| **`exp/linux-soc`** | **`.worktree/linux-soc`** | **Linux 验证版单发射 VexiiRiscv RV32IMACB + Sv32 MMU + CLINT/PLIC/16550A** | **100 MHz / 131.25 MHz** | **11.6k LUT / 36 BRAM** | **[LINUX_BRINGUP.md](LINUX_BRINGUP.md)** |
+| **`exp/linux-soc`** | **`.worktree/linux-soc`** | **Linux 验证版单发射 VexiiRiscv RV32IMACB + Sv32 MMU + CLINT/PLIC/16550A（Tag `v0.1-linux32-35t-bringup`）** | **100 MHz / 131.25 MHz** | **11.6k LUT / 36 BRAM** | **[LINUX_BRINGUP.md](LINUX_BRINGUP.md)** |
 
 ## 文档目录
 
